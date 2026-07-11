@@ -4,10 +4,13 @@
 
 ## 1. Frontmatter Transformation
 
-The YAML frontmatter is cleaned and filtered:
-*   **Name:** Hyphen-cased, lowercase, and truncated to 64 characters.
-*   **Description:** Enhanced to include "What it does" and "When to use it" if missing. Angle brackets are removed to avoid formatting issues.
+The conversion process begins by parsing and cleaning the file content:
+*   **Whitespace & BOM Cleaning:** Leading Unicode Byte Order Marks (BOM) and extra whitespaces are automatically stripped to prevent frontmatter parsing errors.
+*   **Name:** Hyphen-cased, lowercase, and truncated to 64 characters. If validation still fails, aggressive cleanup is applied to remove unsupported characters.
+*   **Description:** Enhanced to include "What it does:" and "When to use it:" sections if missing. Angle brackets are removed to avoid formatting issues.
+*   **Allowed Tools:** Matches ClawHub tool names in `allowed-tools` against the mapped equivalents (e.g. `sessions_list` -> `shell` or `gws`) and automatically inserts newly discovered tools (like `shell`) referenced in the converted body text.
 *   **Allowed Fields:** Only `name`, `description`, `license`, `allowed-tools`, and `metadata` are retained.
+
 
 ## 2. Body Transformation
 

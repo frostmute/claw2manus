@@ -9,23 +9,34 @@ logger = logging.getLogger(__name__)
 class SkillFetcher:
     CLAW_HUB_RAW_GITHUB_URL = "https://raw.githubusercontent.com/openclaw/skills/main/skills/{author}/{name}/SKILL.md"
     CLAW_HUB_WEBSITE_URL = "https://clawhub.ai/skills/{name}"
-    GITHUB_SEARCH_API_URL = "https://api.github.com/search/code?q=repo:openclaw/skills+filename:SKILL.md+path:skills/*/{name}"
+    GITHUB_SEARCH_API_URL = "https://api.github.com/search/code?q=repo:openclaw/skills+filename:SKILL.md+{name}"
+
+    def _get_headers(self) -> dict:
+        headers = {
+            "Accept": "application/vnd.github.v3+json",
+            "User-Agent": "claw2manus"
+        }
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if token:
+            headers["Authorization"] = f"token {token}"
+        return headers
 
     def fetch_skill_from_github(self, author: str, name: str) -> str | None:
         url = self.CLAW_HUB_RAW_GITHUB_URL.format(author=author, name=name)
         try:
-            response = requests.get(url, timeout=(3.05, 10))
+            # Raw content fetch might benefit from token if it's a private repo (using standard headers)
+            response = requests.get(url, headers=self._get_headers(), timeout=(3.05, 10))
             response.raise_for_status()  # Raise an exception for HTTP errors
             return response.text
         except requests.exceptions.RequestException as e:
-            logger.exception("Error fetching from GitHub")
+            logger.exception("Error fetching from GitHub for author '%s' and name '%s'", author, name)
             return None
 
     def fetch_skill_from_clawhub_website(self, name: str) -> str | None:
         """Scrapes SKILL.md content from clawhub.ai."""
         url = self.CLAW_HUB_WEBSITE_URL.format(name=name)
         try:
-            response = requests.get(url, timeout=(3.05, 10))
+            response = requests.get(url, headers={"User-Agent": "claw2manus"}, timeout=(3.05, 10))
             response.raise_for_status()
             soup = BeautifulSoup(response.text, 'html.parser')
             
@@ -41,25 +52,34 @@ class SkillFetcher:
 
             return None
         except requests.exceptions.RequestException as e:
-            logger.exception("Error scraping from clawhub.ai")
+            logger.exception("Error scraping from clawhub.ai for skill '%s'", name)
             return None
 
     def discover_author_via_github(self, name: str) -> str | None:
         """Uses GitHub Search API to find the author of a skill."""
         url = self.GITHUB_SEARCH_API_URL.format(name=name)
-        headers = {"Accept": "application/vnd.github.v3+json"}
+        headers = self._get_headers()
         try:
-            response = requests.get(url, headers={**headers, "User-Agent": "claw2manus"}, timeout=(3.05, 10))
+            response = requests.get(url, headers=headers, timeout=(3.05, 10))
+            if response.status_code == 401:
+                logger.warning("GitHub API returned 401 Unauthorized. Set GITHUB_TOKEN environment variable to authorize search requests.")
+                return None
+            if response.status_code == 403:
+                logger.warning("GitHub API returned 403 Forbidden (Rate limit exceeded or authentication issue).")
+                return None
+            
             response.raise_for_status()
             data = response.json()
             if data.get("total_count", 0) > 0:
-                # Path format: skills/author/name/SKILL.md
-                path = data["items"][0]["path"]
-                match = re.search(r"skills/(?P<author>[^/]+)/", path)
-                if match:
-                    return match.group("author")
+                # Path format must contain the skill name segment
+                for item in data.get("items", []):
+                    path = item.get("path", "")
+                    # Match /skills/{author}/{name}/SKILL.md
+                    match = re.search(r"skills/(?P<author>[^/]+)/" + re.escape(name) + r"/SKILL.md", path)
+                    if match:
+                        return match.group("author")
         except Exception as e:
-            logger.exception("Error discovering author via GitHub")
+            logger.exception("Error discovering author via GitHub search for '%s'", name)
         return None
 
     def fetch_skill(self, skill_identifier: str) -> tuple[str | None, str | None]:
@@ -84,8 +104,6 @@ class SkillFetcher:
 
         # Assume it's a skill name (e.g., "pwnclaw-security-scan")
         # We need to guess the author for GitHub. For now, we'll use a common one or require full path.
-        # For simplicity, let's assume a default author or require the user to specify author/name.
-        # For this task, we'll assume the user provides the full skill name as 'author/name' or just 'name' and we'll try 'openclaw' as author.
         if "/" in skill_identifier:
             author, name = skill_identifier.split("/", 1)
             skill_content = self.fetch_skill_from_github(author, name)
@@ -118,3 +136,4 @@ class SkillFetcher:
                 return skill_content, skill_name
 
         return None, None
+

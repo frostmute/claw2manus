@@ -6,10 +6,19 @@ from claw2manus.validators import ManusSkillValidator
 
 logger = logging.getLogger(__name__)
 
+# Pre-compiled regular expressions for efficiency
+RE_FRONTMATTER_SPLIT = re.compile(r'^---\s*$', re.MULTILINE)
+RE_CLEAN_NAME_1 = re.compile(r'[^a-z0-9-]+')
+RE_CLEAN_NAME_2 = re.compile(r'--+')
+RE_BACKTICKS = re.compile(r'`([^`\s]+)`')
+RE_INSTALL_COMMAND = re.compile(r"clawdhub install [a-zA-Z0-9-]+")
+RE_HOOK_COMMAND = re.compile(r"openclaw hooks enable")
+
 class SkillConverter:
     def __init__(self, config_path: str = None):
         self.report = []
         self.config = self._load_config(config_path)
+        self.used_manus_tools = set()
 
     def _load_config(self, config_path: str) -> dict:
         default_config = {
@@ -45,8 +54,8 @@ class SkillConverter:
             self._log_change(f"Truncated skill name from '{original_name}' to '{name}' (max {ManusSkillValidator.MAX_NAME_LENGTH} chars).")
         if not ManusSkillValidator.validate_name(name):
             # Attempt a more aggressive cleanup if initial conversion fails
-            name = re.sub(r'[^a-z0-9-]+', '', name)
-            name = re.sub(r'--+', '-', name).strip('-')
+            name = RE_CLEAN_NAME_1.sub('', name)
+            name = RE_CLEAN_NAME_2.sub('-', name).strip('-')
             if len(name) > ManusSkillValidator.MAX_NAME_LENGTH:
                 name = name[:ManusSkillValidator.MAX_NAME_LENGTH]
             self._log_change(f"Cleaned up skill name from '{original_name}' to '{name}' for Manus compatibility.")
@@ -60,9 +69,18 @@ class SkillConverter:
         
         # Ensure description includes "what it does AND when to use it"
         description = str(description)
-        desc_lower = description[:ManusSkillValidator.MAX_DESCRIPTION_LENGTH].lower()
-        if "what it does" not in desc_lower and "when to use it" not in desc_lower:
-            description = f"What it does: {description}. When to use it: This is a converted skill from ClawHub, review its content for usage instructions."
+        desc_lower = description.lower()
+        has_does = "what it does" in desc_lower
+        has_use = "when to use it" in desc_lower
+        if not (has_does and has_use):
+            parts_desc = []
+            if not has_does:
+                parts_desc.append(f"What it does: {description}")
+            else:
+                parts_desc.append(description)
+            if not has_use:
+                parts_desc.append("When to use it: This is a converted skill from ClawHub, review its content for usage instructions.")
+            description = ". ".join(parts_desc).replace("..", ".")
             self._log_change(f"Enhanced description for skill '{original_name}' to include 'what it does' and 'when to use it'.")
 
         # Remove angle brackets
@@ -75,7 +93,27 @@ class SkillConverter:
             self._log_change(f"Truncated description for skill '{original_name}' (max {ManusSkillValidator.MAX_DESCRIPTION_LENGTH} chars).")
         transformed["description"] = description
 
-        # 3. Keep only allowed fields
+        # 3. Handle allowed-tools list update
+        if "allowed-tools" in frontmatter:
+            allowed_tools = frontmatter["allowed-tools"]
+            if isinstance(allowed_tools, list):
+                new_allowed = set()
+                tool_replacements = self.config.get("tool_replacements", {})
+                for tool in allowed_tools:
+                    if tool in tool_replacements:
+                        # Extract tool names inside backticks from replacements
+                        matches = RE_BACKTICKS.findall(tool_replacements[tool])
+                        if matches:
+                            new_allowed.update(matches)
+                    else:
+                        new_allowed.add(tool)
+                
+                # Merge in any manus tools that were detected in body mapping/stdio
+                new_allowed.update(self.used_manus_tools)
+                transformed["allowed-tools"] = sorted(list(new_allowed))
+                self._log_change(f"Updated allowed-tools list for Manus compatibility: {transformed['allowed-tools']}")
+
+        # 4. Keep only allowed fields
         for field in ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS:
             if field in frontmatter and field not in transformed:
                 transformed[field] = frontmatter[field]
@@ -107,11 +145,14 @@ class SkillConverter:
                 
                 transformed_body = transformed_body.replace(old_tool, instruction)
                 self._log_change(f"Replaced OpenClaw tool '{old_tool}' with Manus instruction: {instruction}")
+                # Record any referenced Manus tools inside backticks
+                for t in RE_BACKTICKS.findall(instruction):
+                    self.used_manus_tools.add(t)
 
         # Replace clawdhub/openclaw install commands with Manus skill upload instructions
         if "clawdhub install" in transformed_body or "openclaw hooks enable" in transformed_body:
-            transformed_body = re.sub(r"clawdhub install [a-zA-Z0-9-]+", "Manus: To install skills, place them in `/home/ubuntu/skills/` directory.", transformed_body)
-            transformed_body = re.sub(r"openclaw hooks enable", "Manus: Hooks are not directly supported. Implement similar functionality using file watchers or scheduled tasks.", transformed_body)
+            transformed_body = RE_INSTALL_COMMAND.sub("Manus: To install skills, place them in `/home/ubuntu/skills/` directory.", transformed_body)
+            transformed_body = RE_HOOK_COMMAND.sub("Manus: Hooks are not directly supported. Implement similar functionality using file watchers or scheduled tasks.", transformed_body)
             self._log_change("Replaced ClawHub install/hook commands with Manus skill installation instructions.")
 
         # Replace references to CLAUDE.md with soul.md where appropriate
@@ -128,15 +169,18 @@ class SkillConverter:
         stdio_patterns = self.config.get("stdio_patterns", [])
         categories_logged = set()
         for item in stdio_patterns:
-            pattern = item.get("pattern")
+            pattern_str = item.get("pattern")
             category = item.get("category", "General")
             if category in categories_logged:
                 continue
             
-            if pattern and re.search(pattern, transformed_body, re.IGNORECASE):
+            if pattern_str and re.search(pattern_str, transformed_body, re.IGNORECASE):
                 suggestion = item.get("mcp_suggestion", "Check if an MCP bridge is available.")
-                self._log_change(f"Potential stdio-only tool detected ({category}) (pattern: {pattern}). {suggestion}")
+                self._log_change(f"Potential stdio-only tool detected ({category}) (pattern: {pattern_str}). {suggestion}")
                 categories_logged.add(category)
+                # Record any referenced Manus tools inside backticks from standard suggestions
+                for t in RE_BACKTICKS.findall(suggestion):
+                    self.used_manus_tools.add(t)
 
         # Add compatibility notes where 1:1 mapping isn't possible
         if "OpenClaw workspace" in transformed_body:
@@ -146,10 +190,12 @@ class SkillConverter:
 
     def convert(self, clawhub_skill_content: str, interactive: bool = False, on_unresolved_tool=None) -> tuple[str, list[str]]:
         self.report = []
+        self.used_manus_tools = set()
         
-        # Robust splitting
-        parts = re.split(r'^---\s*$', clawhub_skill_content, maxsplit=2, flags=re.MULTILINE)
-        if len(parts) > 2 and parts[0].strip() == "":
+        # Robust splitting with BOM/leading whitespace cleanup
+        cleaned_content = clawhub_skill_content.lstrip('\ufeff').strip()
+        parts = RE_FRONTMATTER_SPLIT.split(cleaned_content, maxsplit=2)
+        if len(parts) > 2 and parts[0] == "":
             frontmatter_str = parts[1]
             body = parts[2]
         else:
@@ -162,8 +208,9 @@ class SkillConverter:
             self._log_change(f"YAML parsing error in frontmatter: {e}")
             return clawhub_skill_content, self.report 
 
-        transformed_frontmatter = self._transform_frontmatter(frontmatter)
+        # Transform body first to capture any mapped/discovered tools
         transformed_body = self._transform_body(body, interactive, on_unresolved_tool)
+        transformed_frontmatter = self._transform_frontmatter(frontmatter)
 
         # Reconstruct the Manus SKILL.md
         manus_skill_content = "---\n" + \
@@ -180,3 +227,4 @@ class SkillConverter:
             self._log_change("-------------------------------")
 
         return manus_skill_content, self.report
+

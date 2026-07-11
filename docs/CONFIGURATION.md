@@ -35,4 +35,16 @@ stdio_patterns:
 
 ## Customizing Configuration
 
-You can modify the default `config.yaml` included with the package, or you can point the `SkillConverter` to a custom YAML file by passing the `config_path` argument during initialization.
+You can modify the default `config.yaml` included with the package, or you can point the CLI to a custom YAML file using the `--config` (or `-c`) option:
+
+```bash
+claw2manus convert ./path/to/ClawHub/SKILL.md --config ./custom-config.yaml
+```
+
+Alternatively, if you are using the programmatic API, pass the `config_path` argument during initialization of the `SkillConverter`:
+
+```python
+from claw2manus.converter import SkillConverter
+
+converter = SkillConverter(config_path="./custom-config.yaml")
+```

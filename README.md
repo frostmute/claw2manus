@@ -29,6 +29,14 @@ uv pip install -e .
 
 `claw2manus` provides a command-line interface with four main commands: `convert`, `convert-all`, `fetch-and-convert`, and `validate`.
 
+### Custom Configurations
+
+All conversion commands accept a `--config` (or `-c`) parameter pointing to a custom mappings YAML file (defaults to packaged `config.yaml`):
+
+```bash
+claw2manus convert ./SKILL.md --output ./out/ --config ./custom-config.yaml
+```
+
 ### Convert a Local File
 
 Convert a `SKILL.md` file to a Manus-compatible format.
@@ -59,7 +67,10 @@ Fetch a skill by its name or full GitHub raw URL.
 claw2manus fetch-and-convert pwnclaw-security-scan --output ./output/
 ```
 
-The tool will automatically attempt to discover the correct author using the GitHub API.
+The tool will automatically attempt to discover the correct author using the GitHub API. 
+
+> [!NOTE]
+> To avoid hitting rate limits on the GitHub search endpoint, you should define the `GITHUB_TOKEN` or `GH_TOKEN` environment variable in your shell session.
 
 ### Validate an Existing Manus Skill
 
@@ -68,6 +79,7 @@ Validate a `SKILL.md` file against Manus skill requirements.
 ```bash
 claw2manus validate ./path/to/Manus/SKILL.md
 ```
+
 
 ## Documentation
 

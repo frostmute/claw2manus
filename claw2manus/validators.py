@@ -6,12 +6,15 @@ class ManusSkillValidator:
     MAX_DESCRIPTION_LENGTH = 1024
     ALLOWED_FRONTMATTER_FIELDS = {'name', 'description', 'license', 'allowed-tools', 'metadata'}
 
+    RE_NAME_VALID = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
+    RE_FRONTMATTER_SPLIT = re.compile(r'^---\s*$', re.MULTILINE)
+
     @staticmethod
     def validate_name(name: str) -> bool:
         """Validates if the skill name is hyphen-case, lowercase, and within max length."""
         if not isinstance(name, str):
             return False
-        if not re.fullmatch(r'^[a-z0-9]+(?:-[a-z0-9]+)*$', name):
+        if not ManusSkillValidator.RE_NAME_VALID.fullmatch(name):
             return False
         if len(name) > ManusSkillValidator.MAX_NAME_LENGTH:
             return False
@@ -40,10 +43,12 @@ class ManusSkillValidator:
         """Validates a complete Manus SKILL.md content and returns a list of errors."""
         errors = []
         try:
-            # More robust splitting that handles various newline formats and trailing content
-            parts = re.split(r'^---\s*$', skill_content, maxsplit=2, flags=re.MULTILINE)
-            # If it starts with ---, re.split will have an empty first element
-            if len(parts) > 2 and parts[0].strip() == "":
+            # Remove UTF-8 BOM and strip leading/trailing whitespace
+            cleaned_content = skill_content.lstrip('\ufeff').strip()
+            
+            # Split frontmatter and body
+            parts = ManusSkillValidator.RE_FRONTMATTER_SPLIT.split(cleaned_content, maxsplit=2)
+            if len(parts) > 2 and parts[0] == "":
                 frontmatter_str = parts[1]
                 body = parts[2]
             else:
@@ -63,8 +68,14 @@ class ManusSkillValidator:
 
             if 'description' not in frontmatter:
                 errors.append("Frontmatter missing 'description' field.")
-            elif not ManusSkillValidator.validate_description(frontmatter['description']):
-                errors.append(f"Invalid description: '{frontmatter['description']}'. Max {ManusSkillValidator.MAX_DESCRIPTION_LENGTH} chars, no angle brackets.")
+            else:
+                desc = frontmatter['description']
+                if not ManusSkillValidator.validate_description(desc):
+                    errors.append(f"Invalid description: '{desc}'. Max {ManusSkillValidator.MAX_DESCRIPTION_LENGTH} chars, no angle brackets.")
+                else:
+                    desc_lower = str(desc).lower()
+                    if "what it does" not in desc_lower or "when to use it" not in desc_lower:
+                        errors.append("Description must contain both 'what it does' and 'when to use it' specifications.")
 
             if not ManusSkillValidator.validate_frontmatter_fields(frontmatter):
                 unsupported_fields = set(frontmatter.keys()) - ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS
@@ -83,4 +94,5 @@ class ManusSkillValidator:
             errors.append(f"An unexpected error occurred during validation: {e}")
 
         return errors
+
 
