@@ -1,8 +1,9 @@
 name: release
 
 # Triggered by pushing a tag that matches a release version. Creates a
-# GitHub Release with auto-generated notes from the commits since the
-# previous tag, and uploads the wheel and sdist as release artifacts.
+# GitHub Release whose body is the matching section of CHANGELOG.md, falling
+# back to GitHub's generated notes when that section is missing, and uploads
+# the wheel and sdist as release artifacts.
 on:
   push:
     tags:
@@ -43,19 +44,62 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          # Tag names are `vX.Y.Z`; CHANGELOG.md headings are `## [X.Y.Z] — date`.
+          tag = os.environ["TAG"].strip()
+          version = tag[1:] if tag[:1].lower() == "v" else tag
+
+          notes = ""
+          changelog = pathlib.Path("CHANGELOG.md")
+          if changelog.is_file():
+              text = changelog.read_text(encoding="utf-8")
+              # A version section runs from its own level-2 heading to the next one.
+              heading = re.compile(
+                  r"^##[ \t]+\[?" + re.escape(version) + r"\]?(?:[ \t]+[—–-].*)?$",
+                  re.MULTILINE,
+              )
+              match = heading.search(text)
+              if match:
+                  remainder = text[match.end():]
+                  following = re.search(r"^##[ \t]", remainder, re.MULTILINE)
+                  notes = (remainder[: following.start()] if following else remainder).strip()
+                  # Link reference definitions follow the final section.
+                  notes = re.sub(r"(?:\n+\[[^\]]+\]:[^\n]*)+\s*$", "", notes).strip()
+
+          notes_path = pathlib.Path("release-notes.md")
+          if notes:
+              notes_path.write_text(notes + "\n", encoding="utf-8")
+              print(f"Release notes taken from the {version} section of CHANGELOG.md.")
+          else:
+              print(f"::warning::No {version} section in CHANGELOG.md; using generated release notes.")
+
+          # An empty path leaves body_path unset, so generated notes are used instead.
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"path={notes_path if notes else ''}\n")
+              output.write(f"found={'true' if notes else 'false'}\n")
+          PY
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          # Pull the release notes from CHANGELOG.md so the GitHub Release
-          # body mirrors what a maintainer would have written by hand.
-          # If parsing fails the workflow still creates the release with
-          # auto-generated notes as a fallback.
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.found != 'true' }}
           draft: false
           prerelease: false
           files: |
