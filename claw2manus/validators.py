@@ -54,8 +54,11 @@ class ManusSkillValidator:
 
             frontmatter = yaml.safe_load(frontmatter_str)
 
-            if not frontmatter:
-                errors.append("Frontmatter is empty or invalid YAML.")
+            if not isinstance(frontmatter, dict) or not frontmatter:
+                errors.append("Frontmatter must be a non-empty YAML mapping.")
+                return errors
+            if not all(isinstance(key, str) for key in frontmatter):
+                errors.append("Frontmatter keys must be strings.")
                 return errors
 
             if 'name' not in frontmatter:
@@ -76,9 +79,29 @@ class ManusSkillValidator:
                 errors.append(f"Unsupported frontmatter fields found: {', '.join(unsupported_fields)}. Allowed: {', '.join(ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS)}.")
 
             # New: Validate presence of required sections in body
-            required_sections = ["How To Use", "Prerequisites", "Usage"]
-            body_lower = body.lower()
-            found_section = any(section.lower() in body_lower for section in required_sections)
+            found_section = False
+            fence = None
+            previous_line = ""
+            for line in body.splitlines():
+                fence_match = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+                if fence_match:
+                    marker = fence_match.group(1)
+                    if fence is None:
+                        fence = marker
+                    elif marker[0] == fence[0] and len(marker) >= len(fence):
+                        fence = None
+                    previous_line = ""
+                    continue
+                if fence is not None:
+                    continue
+                if re.match(r"^\s{0,3}#{1,6}\s+(?:how to use|prerequisites|usage)\s*#*\s*$", line, re.IGNORECASE):
+                    found_section = True
+                    break
+                if (re.match(r"^\s{0,3}(?:=+|-+)\s*$", line)
+                        and re.fullmatch(r"\s*(?:how to use|prerequisites|usage)\s*", previous_line, re.IGNORECASE)):
+                    found_section = True
+                    break
+                previous_line = line
             if not found_section:
                  errors.append("Body missing a usage-related section (e.g., '## How To Use' or '## Prerequisites').")
 
@@ -88,4 +111,3 @@ class ManusSkillValidator:
             errors.append(f"An unexpected error occurred during validation: {e}")
 
         return errors
-

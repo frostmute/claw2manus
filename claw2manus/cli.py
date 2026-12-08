@@ -5,6 +5,8 @@ import shutil
 import glob
 import re
 import logging
+import sys
+from pathlib import Path, PurePosixPath
 from claw2manus.converter import SkillConverter
 from claw2manus.fetcher import SkillFetcher
 from claw2manus.validators import ManusSkillValidator
@@ -48,17 +50,48 @@ def _print_diff(input_path: str, input_text: str, output_text: str) -> None:
         print(line)
     print("--------------------------------------")
 
-def save_conversion_results(output_dir, skill_name, content, report, original_path=None):
-    os.makedirs(output_dir, exist_ok=True)
+def save_conversion_results(output_dir, skill_name, content, report, original_path=None, resources=None):
+    if original_path and resources:
+        raise ValueError("Cannot combine local and remote supporting files")
+    output = Path(output_dir).resolve()
+    prepared_resources = []
+    for name, data in (resources or {}).items():
+        relative = PurePosixPath(name)
+        if (not name or "\\" in name or ":" in name or relative.is_absolute() or not relative.parts or
+                any(part in {".", ".."} for part in relative.parts) or
+                relative.parts[0].lower() in {"skill.md", "conversion_report.md"}):
+            raise ValueError(f"Unsafe supporting file path: {name!r}")
+        destination = output.joinpath(*relative.parts)
+        if not destination.resolve().is_relative_to(output):
+            raise ValueError(f"Unsafe supporting file path: {name!r}")
+        prepared_resources.append((destination, data))
+    if original_path:
+        source = Path(original_path).resolve().parent
+        if output == source or output.is_relative_to(source):
+            raise ValueError(f"Output directory must not be inside the input skill: {output_dir}")
+    # Never overwrite an existing skill or its resources, including through a symlink.
+    os.makedirs(output_dir, exist_ok=False)
+
+    if original_path:
+        def ignore_generated(directory, names):
+            if Path(directory).resolve() == source:
+                excluded = {Path(original_path).name.lower(), "skill.md", "conversion_report.md"}
+                return {name for name in names if name.lower() in excluded}
+            return set()
+
+        shutil.copytree(source, output, dirs_exist_ok=True, symlinks=True, ignore=ignore_generated)
+    for destination, data in prepared_resources:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
     
     # Save SKILL.md
     skill_path = os.path.join(output_dir, "SKILL.md")
-    with open(skill_path, "w") as f:
+    with open(skill_path, "w", encoding="utf-8") as f:
         f.write(content)
     
     # Save CONVERSION_REPORT.md
     report_path = os.path.join(output_dir, "CONVERSION_REPORT.md")
-    with open(report_path, "w") as f:
+    with open(report_path, "w", encoding="utf-8") as f:
         f.write(f"# Conversion Report for {skill_name}\n\n")
         if report:
             for item in report:
@@ -66,14 +99,13 @@ def save_conversion_results(output_dir, skill_name, content, report, original_pa
         else:
             f.write("No specific changes noted during conversion.\n")
 
-    # Automatic soul.md generation
-    if original_path:
-        original_dir = os.path.dirname(original_path)
-        claude_md_path = os.path.join(original_dir, "CLAUDE.md")
-        if os.path.exists(claude_md_path):
-            soul_md_path = os.path.join(output_dir, "soul.md")
-            shutil.copy(claude_md_path, soul_md_path)
-            print(f"Automatically generated soul.md from CLAUDE.md")
+    # Preserve existing Manus files; otherwise derive them from their source equivalents.
+    for source_name, target_name in (("CLAUDE.md", "soul.md"), ("AGENTS.md", "subtasks.md")):
+        original = output / source_name
+        target = output / target_name
+        if original.is_file() and not original.is_symlink() and not (target.exists() or target.is_symlink()):
+            shutil.copy2(original, target)
+            print(f"Automatically generated {target_name} from {source_name}")
 
     return skill_path
 
@@ -81,7 +113,7 @@ def convert_skill(input_path: str, output_dir: str, dry_run: bool, interactive: 
     converter = SkillConverter()
 
 
-    with open(input_path, "r") as f:
+    with open(input_path, "r", encoding="utf-8") as f:
         clawhub_skill_content = f.read()
 
     manus_skill_content, report = converter.convert(
@@ -91,6 +123,9 @@ def convert_skill(input_path: str, output_dir: str, dry_run: bool, interactive: 
     )
 
     _print_conversion_report(report)
+
+    if converter.conversion_failed:
+        return 1
 
     if show_diff:
         _print_diff(input_path, clawhub_skill_content, manus_skill_content)
@@ -109,6 +144,7 @@ def convert_skill(input_path: str, output_dir: str, dry_run: bool, interactive: 
         print("\n--- Converted Skill (Dry Run) ---")
         print(manus_skill_content)
         print("---------------------------------")
+    return int(bool(converter.validation_errors))
 
 def _safe_dir_name(name: str) -> str:
     """Sanitize a string for use as an output directory name.
@@ -156,32 +192,51 @@ def _skill_name_from_path(skill_file: str, input_dir: str) -> str:
 
 def convert_all_skills(input_dir: str, output_dir: str, interactive: bool = False):
     # Find all SKILL.md files recursively
-    skill_files = glob.glob(os.path.join(input_dir, "**/SKILL.md"), recursive=True)
+    skill_files = sorted(glob.glob(os.path.join(input_dir, "**/SKILL.md"), recursive=True))
+    input_root = Path(input_dir).resolve()
+    output_root = Path(output_dir).resolve()
+    if output_root != input_root and output_root.is_relative_to(input_root):
+        skill_files = [path for path in skill_files if not Path(path).resolve().is_relative_to(output_root)]
 
     if not skill_files:
         print(f"No SKILL.md files found in {input_dir}")
-        return
+        return 1
 
     print(f"Found {len(skill_files)} skills to convert.")
 
     converter = SkillConverter()
+    failed = False
+    used_names = set()
     for skill_file in skill_files:
         print(f"\nProcessing: {skill_file}")
-        skill_name = _skill_name_from_path(skill_file, input_dir)
+        base_name = _safe_dir_name(_skill_name_from_path(skill_file, input_dir))
+        skill_name = base_name
+        suffix = 2
+        while skill_name in used_names or os.path.lexists(os.path.join(output_dir, skill_name)):
+            skill_name = f"{base_name}-{suffix}"
+            suffix += 1
+        used_names.add(skill_name)
+        try:
+            with open(skill_file, "r", encoding="utf-8") as f:
+                content = f.read()
 
-
-        with open(skill_file, "r") as f:
-            content = f.read()
-
-        manus_content, report = converter.convert(
-            content,
-            interactive=interactive,
-            on_unresolved_tool=on_unresolved_tool_cli if interactive else None
-        )
-
-        output_skill_dir = os.path.join(output_dir, skill_name)
-        save_conversion_results(output_skill_dir, skill_name, manus_content, report, skill_file)
-        print(f"Converted {skill_name} to {output_skill_dir}")
+            manus_content, report = converter.convert(
+                content,
+                interactive=interactive,
+                on_unresolved_tool=on_unresolved_tool_cli if interactive else None
+            )
+            if converter.conversion_failed:
+                _print_conversion_report(report)
+                failed = True
+                continue
+            output_skill_dir = os.path.join(output_dir, skill_name)
+            save_conversion_results(output_skill_dir, skill_name, manus_content, report, skill_file)
+            print(f"Converted {skill_name} to {output_skill_dir}")
+            failed = failed or bool(converter.validation_errors)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"Error converting {skill_file}: {exc}")
+            failed = True
+    return int(failed)
 
 def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive: bool = False):
     converter = SkillConverter()
@@ -193,7 +248,7 @@ def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive:
 
     if not clawhub_skill_content:
         print(f"Error: Could not fetch skill '{skill_identifier}'. Please check the identifier or URL.")
-        return
+        return 1
     
     if not skill_name:
         # Derive a name if not explicitly found during fetch
@@ -210,23 +265,36 @@ def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive:
 
     _print_conversion_report(report)
 
+    if converter.conversion_failed:
+        return 1
+
+    resources_failed = False
+    try:
+        resources = fetcher.fetch_related_files()
+    except (OSError, ValueError) as exc:
+        message = f"Could not retrieve the skill's supporting files: {exc}"
+        print(f"Warning: {message}")
+        report.append(message)
+        resources = {}
+        resources_failed = True
     output_skill_dir = os.path.join(output_dir, skill_name)
-    save_conversion_results(output_skill_dir, skill_name, manus_skill_content, report)
+    save_conversion_results(output_skill_dir, skill_name, manus_skill_content, report, resources=resources)
     print(f"\nFetched and converted skill saved to: {output_skill_dir}")
+    return int(resources_failed or bool(converter.validation_errors))
 
 def validate_skill(skill_path: str):
     if not os.path.exists(skill_path):
         print(f"Error: Skill file not found at {skill_path}")
-        return
+        return 1
 
     # If a directory is given, resolve to SKILL.md inside it
     if os.path.isdir(skill_path):
         skill_path = os.path.join(skill_path, "SKILL.md")
         if not os.path.exists(skill_path):
             print(f"Error: No SKILL.md found in directory {skill_path}")
-            return
+            return 1
 
-    with open(skill_path, "r") as f:
+    with open(skill_path, "r", encoding="utf-8") as f:
         skill_content = f.read()
 
     errors = ManusSkillValidator.validate_manus_skill(skill_content)
@@ -236,8 +304,10 @@ def validate_skill(skill_path: str):
         for error in errors:
             print(f"- {error}")
         print("------------------------------------------")
+        return 1
     else:
         print(f"\nSkill {skill_path} is valid according to Manus requirements.")
+        return 0
 
 def main():
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
@@ -273,7 +343,11 @@ def main():
     validate_parser.set_defaults(func=lambda args: validate_skill(args.skill_path))
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

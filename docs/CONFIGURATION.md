@@ -21,8 +21,8 @@ The file has three top-level sections. All three are optional.
 ## 1. `tool_replacements`
 
 Exact-name mappings from OpenClaw tool names to Manus instructions.
-These run as plain `str.replace` calls (not regex), so they're a good
-fit for known tool names where you don't need to match patterns.
+These match complete tool identifiers, so a name embedded in a longer
+identifier is left unchanged.
 
 ```yaml
 tool_replacements:

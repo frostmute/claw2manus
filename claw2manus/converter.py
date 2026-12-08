@@ -48,6 +48,8 @@ def _apply_body_rules(body: str, rules: list, report: list) -> str:
 class SkillConverter:
     def __init__(self, config_path: str = None):
         self.report = []
+        self.conversion_failed = False
+        self.validation_errors = []
         self.config = self._load_config(config_path)
         self._body_rules = self._compile_body_rules(self.config.get("body_rules", []))
 
@@ -182,12 +184,13 @@ class SkillConverter:
         transformed = body
         tool_replacements = self.config.get("tool_replacements", {})
         for old_tool, default_instruction in tool_replacements.items():
-            if old_tool not in transformed:
+            pattern = re.compile(r"(?<!\w)" + re.escape(old_tool) + r"(?!\w)")
+            if not pattern.search(transformed):
                 continue
             instruction = default_instruction
             if interactive and on_unresolved_tool:
                 instruction = on_unresolved_tool(old_tool, default_instruction)
-            transformed = transformed.replace(old_tool, instruction)
+            transformed = pattern.sub(lambda match: instruction, transformed)
             self._log_change(f"Replaced OpenClaw tool '{old_tool}' with Manus instruction: {instruction}")
         return transformed
 
@@ -223,6 +226,8 @@ class SkillConverter:
 
     def convert(self, clawhub_skill_content: str, interactive: bool = False, on_unresolved_tool=None) -> tuple[str, list[str]]:
         self.report = []
+        self.conversion_failed = False
+        self.validation_errors = []
 
         # Robust splitting
         parts = re.split(r'^---\s*$', clawhub_skill_content, maxsplit=2, flags=re.MULTILINE)
@@ -231,12 +236,23 @@ class SkillConverter:
             body = parts[2]
         else:
             self._log_change("Input SKILL.md does not have valid YAML frontmatter delimiters.")
+            self.conversion_failed = True
             return clawhub_skill_content, self.report
 
         try:
             frontmatter = yaml.safe_load(frontmatter_str)
         except yaml.YAMLError as e:
             self._log_change(f"YAML parsing error in frontmatter: {e}")
+            self.conversion_failed = True
+            return clawhub_skill_content, self.report
+
+        if not isinstance(frontmatter, dict) or not all(isinstance(key, str) for key in frontmatter):
+            self._log_change("Frontmatter must be a YAML mapping with string keys.")
+            self.conversion_failed = True
+            return clawhub_skill_content, self.report
+        if "name" in frontmatter and not isinstance(frontmatter["name"], str):
+            self._log_change("Frontmatter 'name' must be a string.")
+            self.conversion_failed = True
             return clawhub_skill_content, self.report
 
         transformed_frontmatter = self._transform_frontmatter(frontmatter)
@@ -249,10 +265,10 @@ class SkillConverter:
                               transformed_body
 
         # Validate the generated Manus skill
-        validation_errors = ManusSkillValidator.validate_manus_skill(manus_skill_content)
-        if validation_errors:
+        self.validation_errors = ManusSkillValidator.validate_manus_skill(manus_skill_content)
+        if self.validation_errors:
             self._log_change("\n--- Manus Validation Errors ---")
-            for error in validation_errors:
+            for error in self.validation_errors:
                 self._log_change(error)
             self._log_change("-------------------------------")
 
