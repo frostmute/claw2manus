@@ -12,7 +12,7 @@ and a change report you can actually audit.
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue?style=flat-square)](https://www.python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-frostmute.github.io-blue?style=flat-square)](https://frostmute.github.io/claw2manus/)
-[![Tests](https://img.shields.io/badge/tests-92%20passing-brightgreen?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-passing-brightgreen?style=flat-square)](tests/)
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-yellow?style=flat-square)](.pre-commit-config.yaml)
 
 <img src="docs/hero.png" alt="claw2manus — a claw cradling the moon over a cascade of data" width="520" />
@@ -47,9 +47,8 @@ can review what happened and revert what you didn't want.
 
 ## Why use it
 
-- **One command, one directory.** `convert-all` walks a tree of skills, emits
-  clean Manus output, and never collides on names — even when two skills
-  share an author.
+- **One command, one directory.** `convert-all` walks a tree of skills and
+  disambiguates colliding output names without overwriting existing skills.
 - **Auditable.** Every body substitution is a configurable rule in
   `config.yaml`. Add your own without touching code.
 - **Honest about what it can't do.** No silent `CLAUDE.md` → three-paragraph
@@ -64,14 +63,14 @@ can review what happened and revert what you didn't want.
 | Capability | What you get |
 |---|---|
 | **Batch conversion** | `convert-all` walks a directory tree and translates every `SKILL.md` it finds. |
-| **Skill fetching** | `fetch-and-convert` resolves a name through GitHub, with a `clawhub.ai` scraping fallback for skills not on GitHub. |
+| **Skill fetching** | `fetch-and-convert` uses the public ClawHub file API or GitHub and retrieves supporting files. |
 | **Plugin rules** | Body transformations live in `config.yaml` as a list. Add yours with `SkillConverter.add_rule({...})`. |
 | **Interactive mode** | `--interactive` lets you override tool replacements per-run. |
 | **Dry-run + diff** | `--dry-run` prints the full output; `--diff` shows a unified diff between input and result. |
 | **Validation** | Built-in `validate` command checks naming, length, allowed fields, and required sections. |
 | **Conversion report** | Every run emits a `CONVERSION_REPORT.md` next to the converted `SKILL.md`. |
 | **Path safety** | Output directory names are sanitized; `..` traversal is rejected. |
-| **Tested** | 92 tests, including end-to-end fixtures in `tests/fixtures/`. |
+| **Tested** | Regression tests and end-to-end fixtures in `tests/fixtures/`. |
 
 ## Install
 
@@ -104,7 +103,9 @@ claw2manus convert ./path/to/SKILL.md --output ./out/
 ```
 
 A `CONVERSION_REPORT.md` lands in `./out/<skill-name>/` next to the
-converted `SKILL.md`.
+converted `SKILL.md`. Supporting files are copied with the skill. Existing
+output directories are never overwritten; choose another output directory if
+the destination already exists or would be inside the input skill directory.
 
 ### See what would change before committing
 
@@ -123,14 +124,17 @@ claw2manus convert-all ./skills/ --output ./manus-skills/
 ```
 
 Nested layouts like `skills/<author>/<skill>/SKILL.md` are disambiguated
-automatically — the output gets `manus-skills/<author>-<skill>/` directories
-that won't collide.
+automatically — the output gets `manus-skills/<author>-<skill>/` directories.
+Collisions and existing directories receive a numeric suffix.
 
 ### Pull from ClawHub by name
 
 ```bash
-# Resolves through GitHub's index, with author discovery via Search API
+# Resolves anonymously through the public ClawHub API
 claw2manus fetch-and-convert pwnclaw-security-scan --output ./out/
+
+# If a slug is ambiguous, specify its owner
+claw2manus fetch-and-convert owner/skill-name --output ./out/
 
 # Or with a direct URL — GitHub `blob/...` or raw URLs both work
 claw2manus fetch-and-convert \
@@ -138,7 +142,7 @@ claw2manus fetch-and-convert \
   --output ./out/
 ```
 
-For high-volume use, set a GitHub token to lift the rate limit:
+For high-volume GitHub use, set a GitHub token to lift the rate limit:
 
 ```bash
 export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
@@ -169,6 +173,10 @@ Global exit semantics:
 | `0` | Conversion succeeded, validation clean (or no validation requested) |
 | `1` | Validation reported errors, or a fatal conversion failure occurred |
 | `2` | Invalid CLI arguments |
+
+Conversion may still write a skill and report when validation fails or supporting
+files cannot be fetched; either condition returns `1` so automation can detect it.
+Malformed input is not written. GitHub URLs must use HTTPS.
 
 ## Configuration
 
@@ -228,7 +236,7 @@ claw2manus/
 │   ├── __init__.py
 │   ├── cli.py                 ← argparse, _safe_dir_name, --diff
 │   ├── converter.py           ← SkillConverter, add_rule(), body rules engine
-│   ├── fetcher.py             ← GitHub content + Search, clawhub.ai scraping
+│   ├── fetcher.py             ← GitHub and ClawHub file APIs
 │   ├── validators.py          ← ManusSkillValidator
 │   └── config.yaml            ← bundled rule + tool-replacement defaults
 ├── docs/

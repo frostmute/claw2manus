@@ -60,7 +60,7 @@ GitHub fetching, and a change report you can actually audit.
 | --- | --- |
 | Version | 0.2.0 |
 | Python | 3.10 · 3.11 · 3.12 |
-| Tests | 92 passing |
+| Tests | Regression and integration suite |
 | CI | GitHub Actions on every push and tag |
 | Docs theme | [`jekyll-theme-console`](https://github.com/b2a3e8/jekyll-theme-console) |
 | Repository | [github.com/frostmute/claw2manus](https://github.com/frostmute/claw2manus) |

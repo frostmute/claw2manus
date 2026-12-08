@@ -39,7 +39,7 @@ claw2manus/
 │   ├── __init__.py
 │   ├── cli.py                ← argparse, _safe_dir_name, _print_diff
 │   ├── converter.py          ← SkillConverter, add_rule(), body-rules engine
-│   ├── fetcher.py            ← GitHub content + Search API, clawhub.ai scrape
+│   ├── fetcher.py            ← GitHub and ClawHub file APIs
 │   ├── validators.py         ← ManusSkillValidator
 │   └── config.yaml           ← bundled rule + tool-replacement defaults
 ├── docs/
@@ -55,7 +55,7 @@ claw2manus/
     │   └── integration_repo/ ← three-skill fixture for end-to-end tests
     ├── test_cli.py           ← CLI helpers, --diff mode, output paths
     ├── test_converter.py     ← converter + add_rule() + body rules
-    ├── test_fetcher.py       ← URL escaping, GITHUB_TOKEN, scrape fallback
+    ├── test_fetcher.py       ← URL escaping, GITHUB_TOKEN, API fetching
     ├── test_integration.py   ← end-to-end against the fixture repo
     └── test_validators.py    ← ManusSkillValidator unit tests
 ```
@@ -63,7 +63,7 @@ claw2manus/
 ## Testing
 
 The test suite uses `pytest`. There's a fallback policy in `conftest.py`:
-when PyYAML / requests / bs4 / markdown aren't installed, it injects
+when PyYAML / requests aren't installed, it injects
 lightweight mocks so the test files still import. With the `[test]`
 extra installed (which is what `pip install -e ".[test]"` does), the
 real packages are used.
@@ -86,8 +86,8 @@ pytest --cov=claw2manus
 ```
 
 The integration suite (`tests/test_integration.py`) skips automatically
-when PyYAML isn't installed. With the standard install, all 92 tests
-run in under a second.
+when PyYAML isn't installed. Install the test extra to run against the real
+runtime dependencies.
 
 ## Code style
 
@@ -172,9 +172,6 @@ If a CI run fails, push a fix and the workflow will re-run.
 ## Key Libraries
 
 - **[PyYAML](https://pyyaml.org/)** — frontmatter parsing and emission.
-- **[requests](https://requests.readthedocs.io/)** — GitHub content fetch
-  and Search API.
-- **[beautifulsoup4](https://www.crummy.com/software/BeautifulSoup/)** —
-  scraping fallback for `clawhub.ai` when GitHub lookup fails.
+- **[requests](https://requests.readthedocs.io/)** — GitHub and ClawHub APIs.
 - **[markdown](https://python-markdown.github.io/)** — declared but not
   yet used; reserved for future body parsing work.

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
-import re
 import urllib.parse
+from pathlib import PurePosixPath
 
 import requests
-from bs4 import BeautifulSoup
 
 try:
     from requests.exceptions import RequestException
@@ -41,7 +41,112 @@ def _quote_path_segment(value: str) -> str:
 class SkillFetcher:
     CLAW_HUB_RAW_GITHUB_URL = "https://raw.githubusercontent.com/openclaw/skills/main/skills/{author}/{name}/SKILL.md"
     CLAW_HUB_WEBSITE_URL = "https://clawhub.ai/skills/{name}"
+    CLAW_HUB_FILE_API_URL = "https://clawhub.ai/api/v1/skills/{name}/file"
     GITHUB_SEARCH_API_URL = "https://api.github.com/search/code?q=repo:openclaw/skills+filename:SKILL.md+path:skills/*/{name}"
+
+    def __init__(self):
+        self._resource_source = None
+        self._source_skill_digest = None
+        self._clawhub_ambiguous = False
+
+    @staticmethod
+    def _resource_name(name: str) -> str:
+        path = PurePosixPath(name)
+        if (not name or "\\" in name or ":" in name or path.is_absolute() or not path.parts or
+                any(part in {".", ".."} for part in path.parts) or
+                path.parts[0].lower() in {"skill.md", "conversion_report.md"}):
+            raise ValueError(f"Unsafe supporting file path: {name!r}")
+        return str(path)
+
+    def fetch_related_files(self) -> dict[str, bytes]:
+        """Fetch supporting files from the same public source as SKILL.md.
+
+        A failure is reported to the caller rather than silently producing a
+        seemingly complete skill. Paths received from a server are untrusted.
+        """
+        if not self._resource_source:
+            return {}
+        try:
+            if self._resource_source[0] == "clawhub":
+                return self._clawhub_related_files(*self._resource_source[1:])
+            return self._github_related_files(self._resource_source[1])
+        except (RequestException, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Supporting file download failed: {exc}") from exc
+
+    def _clawhub_related_files(self, name: str, owner: str | None) -> dict[str, bytes]:
+        quoted_name = _quote_path_segment(name)
+        base = f"https://clawhub.ai/api/v1/skills/{quoted_name}"
+        params = {"ownerHandle": owner.lstrip("@")} if owner else {}
+        metadata = requests.get(base, params=params, timeout=(3.05, 10))
+        metadata.raise_for_status()
+        version = metadata.json()["latestVersion"]["version"]
+        inventory = requests.get(
+            f"{base}/versions/{_quote_path_segment(version)}", params=params, timeout=(3.05, 10)
+        )
+        inventory.raise_for_status()
+        files = inventory.json()["version"]["files"]
+        if not isinstance(files, list):
+            raise ValueError("Invalid ClawHub file inventory")
+        result = {}
+        found_skill = False
+        for entry in files:
+            name = entry["path"]
+            if name == "SKILL.md":
+                found_skill = True
+                digest = entry.get("sha256")
+                if digest and self._source_skill_digest and digest != self._source_skill_digest:
+                    raise ValueError("ClawHub skill changed while fetching its supporting files")
+                continue
+            if name.lower() == "conversion_report.md":
+                continue
+            safe_name = self._resource_name(name)
+            response = requests.get(
+                f"{base}/file", params={**params, "path": name, "version": version}, timeout=(3.05, 10)
+            )
+            response.raise_for_status()
+            result[safe_name] = response.content
+        if not found_skill:
+            raise ValueError("ClawHub file inventory does not contain SKILL.md")
+        return result
+
+    def _github_related_files(self, raw_url: str) -> dict[str, bytes]:
+        parts = [urllib.parse.unquote(part) for part in urllib.parse.urlparse(raw_url).path.split("/") if part]
+        owner, repo, ref, *path = parts
+        directory = "/".join(path[:-1])
+        base = f"https://api.github.com/repos/{_quote_path_segment(owner)}/{_quote_path_segment(repo)}/contents"
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "claw2manus", **_github_auth_headers()}
+        result = {}
+        pending = [directory]
+        while pending:
+            current = pending.pop()
+            quoted = "/".join(_quote_path_segment(part) for part in current.split("/") if part)
+            listing = requests.get(f"{base}/{quoted}", params={"ref": ref}, headers=headers, timeout=(3.05, 10))
+            listing.raise_for_status()
+            entries = listing.json()
+            if not isinstance(entries, list):
+                raise ValueError("Invalid GitHub directory listing")
+            for entry in entries:
+                path = entry["path"]
+                prefix = directory + "/" if directory else ""
+                if not path.startswith(prefix):
+                    raise ValueError(f"Unexpected GitHub path: {path!r}")
+                relative = path[len(prefix):]
+                if relative.lower() in {"skill.md", "conversion_report.md"}:
+                    continue
+                safe_name = self._resource_name(relative)
+                if entry["type"] == "dir":
+                    pending.append(path)
+                elif entry["type"] == "file":
+                    url = entry["download_url"]
+                    parsed = urllib.parse.urlparse(url)
+                    if parsed.scheme != "https" or parsed.netloc != "raw.githubusercontent.com":
+                        raise ValueError("Unsafe GitHub download URL")
+                    response = requests.get(url, headers=_github_auth_headers(), timeout=(3.05, 10))
+                    response.raise_for_status()
+                    result[safe_name] = response.content
+                else:
+                    raise ValueError(f"Unsupported GitHub entry type: {entry['type']}")
+        return result
 
     def _skill_name_from_path(self, path: str) -> str | None:
         parts = [part for part in path.split("/") if part]
@@ -55,6 +160,8 @@ class SkillFetcher:
         self, skill_identifier: str
     ) -> tuple[str, str] | None:
         parsed = urllib.parse.urlparse(skill_identifier)
+        if parsed.scheme.lower() != "https":
+            return None
         netloc = parsed.netloc.lower()
         path_parts = [part for part in parsed.path.split("/") if part]
 
@@ -79,6 +186,10 @@ class SkillFetcher:
         return None
 
     def fetch_skill_from_raw_github_url(self, url: str) -> str | None:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() != "https" or parsed.netloc.lower() != "raw.githubusercontent.com":
+            logger.error("Refusing non-HTTPS or non-GitHub raw URL")
+            return None
         try:
             kwargs = {"timeout": (3.05, 10)}
             auth = _github_auth_headers()
@@ -86,6 +197,9 @@ class SkillFetcher:
                 kwargs["headers"] = auth
             response = requests.get(url, **kwargs)
             response.raise_for_status()
+            self._resource_source = ("github", url)
+            self._source_skill_digest = hashlib.sha256(response.content).hexdigest() if isinstance(response.content, bytes) else None
+            response.encoding = "utf-8"
             return response.text
         except RequestException:
             logger.exception("Error fetching raw GitHub skill")
@@ -104,31 +218,34 @@ class SkillFetcher:
                 kwargs["headers"] = auth
             response = requests.get(url, **kwargs)
             response.raise_for_status()
+            self._resource_source = ("github", url)
+            self._source_skill_digest = hashlib.sha256(response.content).hexdigest() if isinstance(response.content, bytes) else None
+            response.encoding = "utf-8"
             return response.text
         except RequestException:
             logger.exception("Error fetching from GitHub")
             return None
 
-    def fetch_skill_from_clawhub_website(self, name: str) -> str | None:
-        """Scrapes SKILL.md content from clawhub.ai."""
+    def fetch_skill_from_clawhub_website(self, name: str, owner: str | None = None) -> str | None:
+        """Fetch the exact stored SKILL.md through ClawHub's public file API."""
         quoted_name = _quote_path_segment(name)
-        url = self.CLAW_HUB_WEBSITE_URL.format(name=quoted_name)
+        url = self.CLAW_HUB_FILE_API_URL.format(name=quoted_name)
+        params = {"path": "SKILL.md"}
+        if owner:
+            params["ownerHandle"] = owner.lstrip("@")
         try:
-            response = requests.get(url, timeout=(3.05, 10))
+            response = requests.get(url, params=params, timeout=(3.05, 10))
+            if response.status_code == 409:
+                self._clawhub_ambiguous = True
+                logger.error("ClawHub skill '%s' is ambiguous; specify owner/name", name)
+                return None
             response.raise_for_status()
-            soup = BeautifulSoup(response.text, "html.parser")
-
-            content_element = soup.find(class_="markdown-body") or soup.find("article")
-            if content_element:
-                return content_element.get_text()
-
-            code_block = soup.find("pre") or soup.find("code")
-            if code_block:
-                return code_block.get_text()
-
-            return None
+            self._resource_source = ("clawhub", name, owner)
+            self._source_skill_digest = hashlib.sha256(response.content).hexdigest() if isinstance(response.content, bytes) else None
+            response.encoding = "utf-8"
+            return response.text or None
         except RequestException:
-            logger.exception("Error scraping from clawhub.ai")
+            logger.exception("Error fetching from the ClawHub file API")
             return None
 
     def discover_author_via_github(self, name: str) -> str | None:
@@ -148,11 +265,15 @@ class SkillFetcher:
             )
             response.raise_for_status()
             data = response.json()
-            if data.get("total_count", 0) > 0:
-                path = data["items"][0]["path"]
-                match = re.search(r"skills/(?P<author>[^/]+)/", path)
-                if match:
-                    return match.group("author")
+            authors = set()
+            for item in data.get("items", []):
+                parts = item["path"].split("/")
+                if len(parts) == 4 and parts[0] == "skills" and parts[2] == name and parts[3] == "SKILL.md":
+                    authors.add(parts[1])
+            if len(authors) == 1:
+                return authors.pop()
+            if len(authors) > 1:
+                logger.error("GitHub skill '%s' is ambiguous; specify author/name", name)
         except (RequestException, ValueError, KeyError, IndexError):
             logger.exception("Error discovering author via GitHub")
         return None
@@ -176,11 +297,21 @@ class SkillFetcher:
         skill_content = self.fetch_skill_from_github(author, name)
         if skill_content:
             return skill_content, name
+        skill_content = self.fetch_skill_from_clawhub_website(name, owner=author)
+        if skill_content:
+            return skill_content, name
         return None, None
 
     def _fetch_by_name_with_fallback(
         self, skill_identifier: str
     ) -> tuple[str | None, str | None]:
+        # The registry supports anonymous exact-slug lookup; GitHub code search does not.
+        skill_content = self.fetch_skill_from_clawhub_website(skill_identifier)
+        if skill_content:
+            return skill_content, skill_identifier
+        if self._clawhub_ambiguous:
+            return None, None
+
         common_authors = ["openclaw", "peterskoett"]
         for author in common_authors:
             skill_content = self.fetch_skill_from_github(author, skill_identifier)
@@ -191,7 +322,7 @@ class SkillFetcher:
             "Author not specified for '%s'. Attempting to discover via GitHub API...",
             skill_identifier,
         )
-        discovered_author = self.discover_author_via_github(skill_identifier)
+        discovered_author = self.discover_author_via_github(skill_identifier) if _github_auth_headers() else None
         if discovered_author:
             logger.info("Discovered author: %s", discovered_author)
             skill_content = self.fetch_skill_from_github(
@@ -200,22 +331,16 @@ class SkillFetcher:
             if skill_content:
                 return skill_content, skill_identifier
 
-        quoted_name = _quote_path_segment(skill_identifier)
-        logger.info(
-            "Falling back to scraping from %s...",
-            self.CLAW_HUB_WEBSITE_URL.format(name=quoted_name),
-        )
-        skill_content = self.fetch_skill_from_clawhub_website(skill_identifier)
-        if skill_content:
-            return skill_content, skill_identifier
-
         return None, None
 
     def fetch_skill(self, skill_identifier: str) -> tuple[str | None, str | None]:
         """
-        Fetches a skill, trying GitHub first, then falling back to scraping.
+        Fetches a skill from the ClawHub API or GitHub.
         Returns (skill_content, skill_name).
         """
+        self._resource_source = None
+        self._source_skill_digest = None
+        self._clawhub_ambiguous = False
         is_github_skill_url = (
             "github.com" in skill_identifier
             or "githubusercontent.com" in skill_identifier

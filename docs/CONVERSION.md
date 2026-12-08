@@ -107,8 +107,8 @@ raise `ValueError` at insertion time.
 
 ## 3. Tool Replacements (`config.yaml::tool_replacements`)
 
-Tool replacements are **name-based, not regex-based**, because they're
-paired with the interactive prompt that lets you override per-run:
+Tool replacements match complete identifier names and are paired with the
+interactive prompt that lets you override per-run:
 
 ```yaml
 tool_replacements:
@@ -156,6 +156,9 @@ For each input skill, the output directory contains:
 - `CONVERSION_REPORT.md` — list of every transformation applied plus any
   validation errors
 
-If a `CLAUDE.md` file exists alongside the input `SKILL.md`, it is
-copied verbatim to `soul.md` in the output (Manus's behavioral-pattern
-file).
+Supporting files are copied with local skills and downloaded for GitHub and
+ClawHub skills. If a `CLAUDE.md` or `AGENTS.md` exists alongside the skill,
+it is also copied to `soul.md` or `subtasks.md`, respectively, unless the
+destination file already exists. Existing output directories are never
+overwritten. The command reports a failed supporting-file download and exits
+nonzero even if the converted `SKILL.md` was saved.
