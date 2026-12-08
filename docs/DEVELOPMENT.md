@@ -150,13 +150,18 @@ run `pytest`.
 
 ## Releases
 
-`claw2manus` is not yet on PyPI. To cut a release:
+Releases are driven by a tag. Pushing `vX.Y.Z` runs
+`.github/workflows/release.yml`, which builds the sdist and wheel, creates a
+GitHub Release, and attaches both artifacts. To cut a release:
 
-1. Bump the version in `setup.py`.
-2. Update `CHANGELOG.md` (when one exists).
-3. Tag and push: `git tag vX.Y.Z && git push --tags`.
-4. Build and publish with `python -m build && twine upload dist/*`
-   (after configuring `~/.pypirc`).
+1. Bump `version` in `pyproject.toml`.
+2. Move the `[Unreleased]` entries in `CHANGELOG.md` under the new version
+   heading and update the comparison links at the bottom.
+3. Commit, then tag and push: `git tag -a vX.Y.Z -m vX.Y.Z` and
+   `git push origin main --follow-tags`.
+4. `claw2manus` is not yet on PyPI. Publish manually with
+   `python -m build && twine upload dist/*` (after configuring `~/.pypirc`)
+   once it is.
 
 ## CI
 

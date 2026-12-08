@@ -58,7 +58,7 @@ GitHub fetching, and a change report you can actually audit.
 
 | | |
 | --- | --- |
-| Version | 0.2.0 |
+| Version | 0.3.0 |
 | Python | 3.10 · 3.11 · 3.12 |
 | Tests | Regression and integration suite |
 | CI | GitHub Actions on every push and tag |
