@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-13
+
+### Changed
+- The `release` workflow now builds the GitHub Release body from the
+  `CHANGELOG.md` section that matches the pushed tag. GitHub's generated
+  notes are used only when that section is missing.
+- `body_path` and `generate_release_notes` are now mutually exclusive in the
+  `publish` job, so a release body is never a mix of changelog text and
+  generated notes.
+- The `publish` job checks out the repository so it can read `CHANGELOG.md`.
+
 ## [0.3.0] — 2026-12-08
 
 ### Added
@@ -110,7 +121,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Conversion-report generation (`CONVERSION_REPORT.md`)
 - Bundled `config.yaml` with tool replacements and stdio patterns
 
-[Unreleased]: https://github.com/frostmute/claw2manus/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/frostmute/claw2manus/compare/0.3.1...HEAD
+[0.3.1]: https://github.com/frostmute/claw2manus/releases/tag/v0.3.1
 [0.3.0]: https://github.com/frostmute/claw2manus/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frostmute/claw2manus/releases/tag/0.2.0
 [0.1.0]: https://github.com/frostmute/claw2manus/releases/tag/v0.1.0
