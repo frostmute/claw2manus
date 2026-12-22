@@ -1,10 +1,20 @@
 import re
+
 import yaml
+
 
 class ManusSkillValidator:
     MAX_NAME_LENGTH = 64
     MAX_DESCRIPTION_LENGTH = 1024
-    ALLOWED_FRONTMATTER_FIELDS = {'name', 'description', 'license', 'allowed-tools', 'metadata'}
+    MAX_COMPATIBILITY_LENGTH = 500
+    ALLOWED_FRONTMATTER_FIELDS = frozenset({
+        "name",
+        "description",
+        "license",
+        "compatibility",
+        "allowed-tools",
+        "metadata",
+    })
 
     @staticmethod
     def validate_name(name: str) -> bool:
@@ -61,24 +71,45 @@ class ManusSkillValidator:
                 errors.append("Frontmatter keys must be strings.")
                 return errors
 
-            if 'name' not in frontmatter:
+            if "name" not in frontmatter:
                 errors.append("Frontmatter missing 'name' field.")
-            elif not ManusSkillValidator.validate_name(frontmatter['name']):
-                errors.append(f"Invalid name format: '{frontmatter['name']}'. Must be hyphen-case, lowercase, max {ManusSkillValidator.MAX_NAME_LENGTH} chars.")
-
-            if 'description' not in frontmatter:
-                errors.append("Frontmatter missing 'description' field.")
-            elif not ManusSkillValidator.validate_description(frontmatter['description']):
+            elif not ManusSkillValidator.validate_name(frontmatter["name"]):
                 errors.append(
-                    f"Invalid description: '{frontmatter['description']}'. "
-                    f"Must be non-empty, max {ManusSkillValidator.MAX_DESCRIPTION_LENGTH} chars, no angle brackets."
+                    f"Invalid name format: '{frontmatter['name']}'. "
+                    f"Must be hyphen-case, lowercase, max {ManusSkillValidator.MAX_NAME_LENGTH} chars."
                 )
 
-            if not ManusSkillValidator.validate_frontmatter_fields(frontmatter):
-                unsupported_fields = set(frontmatter.keys()) - ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS
-                errors.append(f"Unsupported frontmatter fields found: {', '.join(unsupported_fields)}. Allowed: {', '.join(ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS)}.")
+            if "description" not in frontmatter:
+                errors.append("Frontmatter missing 'description' field.")
+            elif not ManusSkillValidator.validate_description(frontmatter["description"]):
+                errors.append(
+                    f"Invalid description: '{frontmatter['description']}'. "
+                    f"Must be a non-empty string, max {ManusSkillValidator.MAX_DESCRIPTION_LENGTH} chars, no angle brackets."
+                )
 
-            # New: Validate presence of required sections in body
+            if "compatibility" in frontmatter:
+                compat = frontmatter["compatibility"]
+                if (
+                    not isinstance(compat, str)
+                    or not compat.strip()
+                    or len(compat) > ManusSkillValidator.MAX_COMPATIBILITY_LENGTH
+                ):
+                    errors.append(
+                        f"Invalid compatibility: must be a non-empty string, max "
+                        f"{ManusSkillValidator.MAX_COMPATIBILITY_LENGTH} chars."
+                    )
+
+            if not ManusSkillValidator.validate_frontmatter_fields(frontmatter):
+                unsupported_fields = sorted(
+                    set(frontmatter.keys()) - ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS
+                )
+                allowed_fields = sorted(ManusSkillValidator.ALLOWED_FRONTMATTER_FIELDS)
+                errors.append(
+                    f"Unsupported frontmatter fields found: {', '.join(unsupported_fields)}. "
+                    f"Allowed: {', '.join(allowed_fields)}."
+                )
+
+            # Validate presence of required usage sections outside fenced code blocks.
             found_section = False
             fence = None
             previous_line = ""
@@ -103,7 +134,9 @@ class ManusSkillValidator:
                     break
                 previous_line = line
             if not found_section:
-                 errors.append("Body missing a usage-related section (e.g., '## How To Use' or '## Prerequisites').")
+                errors.append(
+                    "Body missing a usage-related section (e.g., '## How To Use' or '## Prerequisites')."
+                )
 
         except yaml.YAMLError as e:
             errors.append(f"YAML parsing error in frontmatter: {e}")

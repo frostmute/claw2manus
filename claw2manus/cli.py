@@ -1,15 +1,17 @@
 import argparse
 import difflib
-import os
-import shutil
 import glob
-import re
 import logging
+import os
+import re
+import shutil
 import sys
 from pathlib import Path, PurePosixPath
+
 from claw2manus.converter import SkillConverter
 from claw2manus.fetcher import SkillFetcher
 from claw2manus.validators import ManusSkillValidator
+
 
 def on_unresolved_tool_cli(tool_name, default_instruction):
     print(f"\nUnresolved tool mapping found: '{tool_name}'")
@@ -35,8 +37,8 @@ def _print_diff(input_path: str, input_text: str, output_text: str) -> None:
     """
     from_name = os.path.basename(input_path) if input_path else "input.md"
     diff = difflib.unified_diff(
-        input_text.splitlines(keepends=True),
-        output_text.splitlines(keepends=True),
+        input_text.splitlines(),
+        output_text.splitlines(),
         fromfile=f"a/{from_name}",
         tofile=f"b/{from_name}",
         lineterm="",
@@ -83,19 +85,17 @@ def save_conversion_results(output_dir, skill_name, content, report, original_pa
     for destination, data in prepared_resources:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
-    
     # Save SKILL.md
     skill_path = os.path.join(output_dir, "SKILL.md")
     with open(skill_path, "w", encoding="utf-8") as f:
         f.write(content)
-    
+
     # Save CONVERSION_REPORT.md
     report_path = os.path.join(output_dir, "CONVERSION_REPORT.md")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(f"# Conversion Report for {skill_name}\n\n")
         if report:
-            for item in report:
-                f.write(f"- {item}\n")
+            f.writelines(f"- {item}\n" for item in report)
         else:
             f.write("No specific changes noted during conversion.\n")
 
@@ -109,17 +109,27 @@ def save_conversion_results(output_dir, skill_name, content, report, original_pa
 
     return skill_path
 
-def convert_skill(input_path: str, output_dir: str, dry_run: bool, interactive: bool = False, show_diff: bool = False):
+
+def convert_skill(
+    input_path: str,
+    output_dir: str,
+    dry_run: bool,
+    interactive: bool = False,
+    show_diff: bool = False,
+) -> int:
+    if not os.path.exists(input_path):
+        print(f"Error: Skill file not found at {input_path}")
+        return 1
+
     converter = SkillConverter()
 
-
-    with open(input_path, "r", encoding="utf-8") as f:
+    with open(input_path, encoding="utf-8") as f:
         clawhub_skill_content = f.read()
 
     manus_skill_content, report = converter.convert(
         clawhub_skill_content,
         interactive=interactive,
-        on_unresolved_tool=on_unresolved_tool_cli if interactive else None
+        on_unresolved_tool=on_unresolved_tool_cli if interactive else None,
     )
 
     _print_conversion_report(report)
@@ -132,9 +142,11 @@ def convert_skill(input_path: str, output_dir: str, dry_run: bool, interactive: 
 
     if not dry_run:
         # derive skill name from directory or file name
-        skill_name = os.path.basename(os.path.dirname(input_path)) or "converted-skill"
-        if not os.path.dirname(input_path):
-             skill_name = input_path.replace(".md", "")
+        parent_dir = os.path.dirname(input_path)
+        if not parent_dir or parent_dir == ".":
+            skill_name = os.path.basename(input_path).removesuffix(".md")
+        else:
+            skill_name = os.path.basename(parent_dir) or "converted-skill"
         skill_name = _safe_dir_name(skill_name)
 
         output_skill_dir = os.path.join(output_dir, skill_name)
@@ -185,13 +197,13 @@ def _skill_name_from_path(skill_file: str, input_dir: str) -> str:
     # drop the trailing SKILL.md
     parts = parts[:-1]
     if not parts:
-        return os.path.basename(skill_file).replace(".md", "") or "converted-skill"
+        return os.path.basename(skill_file).removesuffix(".md") or "converted-skill"
     # Use the full relative path joined with '-' to preserve disambiguation
     return "-".join(parts) if len(parts) > 1 else parts[0]
 
 
-def convert_all_skills(input_dir: str, output_dir: str, interactive: bool = False):
-    # Find all SKILL.md files recursively
+def convert_all_skills(input_dir: str, output_dir: str, interactive: bool = False) -> int:
+    # Find all SKILL.md files recursively in deterministic order
     skill_files = sorted(glob.glob(os.path.join(input_dir, "**/SKILL.md"), recursive=True))
     input_root = Path(input_dir).resolve()
     output_root = Path(output_dir).resolve()
@@ -217,13 +229,13 @@ def convert_all_skills(input_dir: str, output_dir: str, interactive: bool = Fals
             suffix += 1
         used_names.add(skill_name)
         try:
-            with open(skill_file, "r", encoding="utf-8") as f:
+            with open(skill_file, encoding="utf-8") as f:
                 content = f.read()
 
             manus_content, report = converter.convert(
                 content,
                 interactive=interactive,
-                on_unresolved_tool=on_unresolved_tool_cli if interactive else None
+                on_unresolved_tool=on_unresolved_tool_cli if interactive else None,
             )
             if converter.conversion_failed:
                 _print_conversion_report(report)
@@ -238,10 +250,10 @@ def convert_all_skills(input_dir: str, output_dir: str, interactive: bool = Fals
             failed = True
     return int(failed)
 
-def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive: bool = False):
+
+def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive: bool = False) -> int:
     converter = SkillConverter()
     fetcher = SkillFetcher()
-
 
     print(f"Attempting to fetch skill: {skill_identifier}")
     clawhub_skill_content, skill_name = fetcher.fetch_skill(skill_identifier)
@@ -249,10 +261,11 @@ def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive:
     if not clawhub_skill_content:
         print(f"Error: Could not fetch skill '{skill_identifier}'. Please check the identifier or URL.")
         return 1
-    
+
     if not skill_name:
         # Derive a name if not explicitly found during fetch
-        skill_name = skill_identifier.split("/")[-1].replace(".md", "").replace("SKILL", "").strip("-")
+        leaf = skill_identifier.rstrip("/").split("/")[-1].removesuffix(".md")
+        skill_name = "" if leaf.upper() == "SKILL" else leaf.strip("-")
         if not skill_name:
             skill_name = "fetched-skill"
     skill_name = _safe_dir_name(skill_name)
@@ -260,7 +273,7 @@ def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive:
     manus_skill_content, report = converter.convert(
         clawhub_skill_content,
         interactive=interactive,
-        on_unresolved_tool=on_unresolved_tool_cli if interactive else None
+        on_unresolved_tool=on_unresolved_tool_cli if interactive else None,
     )
 
     _print_conversion_report(report)
@@ -282,7 +295,8 @@ def fetch_and_convert_skill(skill_identifier: str, output_dir: str, interactive:
     print(f"\nFetched and converted skill saved to: {output_skill_dir}")
     return int(resources_failed or bool(converter.validation_errors))
 
-def validate_skill(skill_path: str):
+
+def validate_skill(skill_path: str) -> int:
     if not os.path.exists(skill_path):
         print(f"Error: Skill file not found at {skill_path}")
         return 1
@@ -294,7 +308,7 @@ def validate_skill(skill_path: str):
             print(f"Error: No SKILL.md found in directory {skill_path}")
             return 1
 
-    with open(skill_path, "r", encoding="utf-8") as f:
+    with open(skill_path, encoding="utf-8") as f:
         skill_content = f.read()
 
     errors = ManusSkillValidator.validate_manus_skill(skill_content)
@@ -310,7 +324,7 @@ def validate_skill(skill_path: str):
         return 0
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser(description="Convert ClawHub SKILL.md to Manus-compatible skills.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 

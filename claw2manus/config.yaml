@@ -5,10 +5,10 @@ tool_replacements:
   sessions_spawn: "Manus: To spawn sub-agents, define a new phase in the plan or use parallel processing for homogeneous tasks."
 
 stdio_patterns:
-  - pattern: '(\b(?:python|node|ruby|perl|php|java|go|bash|sh|zsh)\b\s+.*?\.py)'
+  - pattern: '(\bpython3?\b[^\n;|&]*?\.py\b)'
     category: "Script execution"
     mcp_suggestion: "Check if this can be handled via standard `shell` or if a dedicated MCP bridge is needed."
-  - pattern: '(\b(?:cat|less|more|tail|head|grep|awk|sed)\b)'
+  - pattern: '(?m)(?:^|[|;&`\s]\s*)(?:cat|less|more|tail|head|grep|awk|sed)\b(?=\s+(?:-|[./~"\x27$]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]+))'
     category: "Text processing utilities"
     mcp_suggestion: "Standard `shell` tools are usually sufficient."
   - pattern: '(\b(?:ssh|ftp|sftp|scp)\b)'
@@ -27,26 +27,26 @@ stdio_patterns:
 # identifier boundaries (used to keep "my-CLAUDE.md" from being rewritten).
 body_rules:
   - id: openclaw-workspace-path
-    pattern: '~\/\.openclaw\/workspace\/'
-    replacement: '/home/ubuntu/workspace/'
+    pattern: '~/\.openclaw/workspace(/?)'
+    replacement: '/home/ubuntu/workspace\1'
     log: "Replaced OpenClaw workspace path with Manus equivalent."
   - id: openclaw-skills-path
-    pattern: '~\/\.openclaw\/skills\/'
-    replacement: '/home/ubuntu/skills/'
+    pattern: '~/\.openclaw/skills(/?)'
+    replacement: '/home/ubuntu/skills\1'
     log: "Replaced OpenClaw skills path with Manus equivalent."
   - id: clawdhub-install
-    pattern: 'clawdhub install [a-zA-Z0-9-]+'
+    pattern: 'clawd?hub install\s+@?[a-zA-Z0-9._/-]+'
     replacement: 'Manus: To install skills, place them in `/home/ubuntu/skills/` directory.'
-    log: "Replaced clawdhub install command with Manus skill installation instructions."
+    log: "Replaced clawhub install command with Manus skill installation instructions."
   - id: openclaw-hooks-enable
     pattern: 'openclaw hooks enable'
     replacement: 'Manus: Hooks are not directly supported. Implement similar functionality using file watchers or scheduled tasks.'
     log: "Replaced openclaw hooks enable with Manus note about hook parity."
   - id: claude-md-to-soul-md
-    pattern: '(?<![A-Za-z0-9_.-])CLAUDE\.md(?![A-Za-z0-9_.])'
+    pattern: '(?<![A-Za-z0-9_.-])CLAUDE\.md(?![A-Za-z0-9_.-])'
     replacement: soul.md
     log: "Replaced CLAUDE.md with soul.md ({count} occurrence{plural})."
   - id: agents-md-to-subtasks-md
-    pattern: '(?<![A-Za-z0-9_.-])AGENTS\.md(?![A-Za-z0-9_.])'
+    pattern: '(?<![A-Za-z0-9_.-])AGENTS\.md(?![A-Za-z0-9_.-])'
     replacement: subtasks.md
     log: "Replaced AGENTS.md with subtasks.md ({count} occurrence{plural})."

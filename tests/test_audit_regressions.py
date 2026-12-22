@@ -11,7 +11,6 @@ from claw2manus.converter import SkillConverter
 from claw2manus.fetcher import SkillFetcher
 from claw2manus.validators import ManusSkillValidator
 
-
 VALID = "---\nname: demo\ndescription: demo\n---\n## Usage\nRun the skill.\n"
 ROOT = Path(__file__).resolve().parents[1]
 
