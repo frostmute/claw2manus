@@ -5,7 +5,7 @@ description: 'What it does: Captures learnings, errors, and corrections to enabl
   (2) User corrects Claude (''No, that''s wrong...'', ''Actually...''), (3) User requests
   a capability that doesn''t exist, (4) An external API or tool fails, (5) Claude
   realizes its knowledge is outdated or incorrect, (6) A better approach is discovered
-  for a recurring task. Also review learnings before major tasks.. When to use it:
+  for a recurring task. Also review learnings before major tasks. When to use it:
   This is a converted skill from ClawHub, review its content for usage instructions.'
 ---
 

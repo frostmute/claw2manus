@@ -1,8 +1,9 @@
 import os
 import tempfile
+from unittest.mock import patch
 
 import pytest
-from unittest.mock import patch
+
 from claw2manus.cli import (
     _safe_dir_name,
     _skill_name_from_path,
@@ -187,3 +188,72 @@ def test_skill_name_filename_only():
         name = _skill_name_from_path(path, d)
         # last component is a file, so the function uses its base name
         assert name == "lonely-skill"
+
+
+def test_print_diff_no_double_blank_lines(capsys):
+    from claw2manus.cli import _print_diff
+
+    _print_diff("SKILL.md", "a\nb\n", "a\nB\n")
+    out = capsys.readouterr().out
+    assert "-b\n+B\n" in out
+
+
+def test_convert_all_sanitizes_and_disambiguates_collisions(tmp_path):
+    from claw2manus.cli import convert_all_skills
+
+    inp = tmp_path / "in"
+    for rel in ["a-b/c/SKILL.md", "a/b-c/SKILL.md", "bad name/SKILL.md"]:
+        p = inp / rel
+        p.parent.mkdir(parents=True)
+        p.write_text("---\nname: demo\ndescription: ok\n---\n## How To Use\nhi\n", encoding="utf-8")
+
+    out = tmp_path / "out"
+    assert convert_all_skills(str(inp), str(out)) == 0
+    dirs = sorted(os.listdir(out))
+    assert len(dirs) == 3
+    assert "a-b-c" in dirs
+    assert "a-b-c-2" in dirs
+    assert "bad name" not in dirs
+
+
+def test_cli_exit_codes(tmp_path):
+    from claw2manus.cli import (
+        convert_all_skills,
+        convert_skill,
+        fetch_and_convert_skill,
+        validate_skill,
+    )
+
+    assert convert_skill(str(tmp_path / "missing.md"), str(tmp_path), dry_run=True) == 1
+    assert convert_all_skills(str(tmp_path / "empty"), str(tmp_path / "out")) == 1
+    assert validate_skill(str(tmp_path / "missing.md")) == 1
+
+    bad = tmp_path / "bad.md"
+    bad.write_text("no frontmatter", encoding="utf-8")
+    assert validate_skill(str(bad)) == 1
+
+    good = tmp_path / "good.md"
+    good.write_text(
+        "---\nname: good-skill\ndescription: ok\n---\n## How To Use\nStep 1.\n",
+        encoding="utf-8",
+    )
+    assert validate_skill(str(good)) == 0
+
+    with patch("claw2manus.cli.SkillFetcher.fetch_skill", return_value=(None, None)):
+        assert fetch_and_convert_skill("nonexistent", str(tmp_path)) == 1
+
+
+def test_convert_skill_suffix_stripping(tmp_path, monkeypatch):
+    from claw2manus.cli import convert_skill
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    monkeypatch.chdir(src_dir)
+    src = src_dir / "my.md.skill.md"
+    src.write_text(
+        "---\nname: s\ndescription: ok\n---\n## How To Use\nhi\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert convert_skill("my.md.skill.md", str(out), dry_run=False) == 0
+    assert (out / "my.md.skill" / "SKILL.md").exists()

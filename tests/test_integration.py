@@ -12,8 +12,8 @@ import shutil
 
 import pytest
 
-from claw2manus.converter import SkillConverter
 from claw2manus.cli import convert_all_skills
+from claw2manus.converter import SkillConverter
 
 
 def _package_available(name: str) -> bool:
@@ -82,7 +82,6 @@ def test_full_convert_all_skills(fixture_repo, tmp_path):
     #  - substitutions applied in the frontmatter (no angle brackets etc.)
     for sk in sk_files:
         out_dir = os.path.dirname(sk)
-        body = open(sk).read()
         # CONVERSION_REPORT.md sibling
         assert os.path.exists(os.path.join(out_dir, "CONVERSION_REPORT.md")), out_dir
 

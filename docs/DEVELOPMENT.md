@@ -30,8 +30,7 @@ pip install -e ".[test]"
 
 ```text
 claw2manus/
-├── setup.py                  ← PyPI metadata + entry point
-├── pyproject.toml            ← (optional) tool configuration
+├── pyproject.toml            ← project metadata, entry point, tool configuration
 ├── .pre-commit-config.yaml   ← ruff + hygiene hooks
 ├── .github/workflows/
 │   └── test.yml              ← CI: pytest on Python 3.10 / 3.11 / 3.12

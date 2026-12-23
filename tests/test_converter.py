@@ -1,8 +1,11 @@
-import pytest
 import inspect
+from unittest.mock import patch
+
+import pytest
 import yaml
-from unittest.mock import patch, MagicMock
+
 from claw2manus.converter import SkillConverter
+
 
 @pytest.fixture
 def converter():
@@ -77,7 +80,7 @@ def test_basic_conversion(converter):
         sessions_list
     """)
     manus_content, report = converter.convert(clawhub_skill)
-    
+
     assert "name: test-skill" in manus_content
     assert "What it does: A test skill." in manus_content
     assert "/home/ubuntu/workspace/test" in manus_content
@@ -95,7 +98,7 @@ def test_stdio_detection(converter):
         grep "pattern" file.txt
     """)
     manus_content, report = converter.convert(clawhub_skill)
-    
+
     assert any("Potential stdio-only tool detected (Script execution)" in item for item in report)
     assert any("Potential stdio-only tool detected (Text processing utilities)" in item for item in report)
 
@@ -393,16 +396,17 @@ def test_apply_body_rules_skips_malformed():
 
 
 def test_apply_body_rules_handles_invalid_regex():
-    """An invalid regex in a rule is logged and skipped rather than raised."""
+    """An invalid regex or replacement in a rule is logged and skipped rather than raised."""
     from claw2manus.converter import _apply_body_rules
     rules = [
         {"id": "broken", "pattern": r"[unclosed", "replacement": "x"},
+        {"id": "bad-backref", "pattern": r"a", "replacement": r"\9"},
         {"id": "good", "pattern": r"a", "replacement": "A", "log": "ok"},
     ]
     body = "a a a"
     report = []
     out = _apply_body_rules(body, rules, report)
-    # The broken rule didn't run, but the body was still passed through.
+    # The broken rules didn't run, but the body was still passed through.
     # The good rule still applied.
     assert out == "A A A"
 
@@ -429,3 +433,130 @@ def test_compile_body_rules_drops_invalid():
         # Only the valid rule survives
         assert len(c._body_rules) == 1
         assert c._body_rules[0]["id"] == "good"
+
+
+# --- Regression tests for audit findings ---
+
+
+@pytest.mark.parametrize(
+    "raw_fm",
+    ["", "- item1\n- item2", "just a scalar"],
+)
+def test_non_dict_frontmatter_does_not_crash(converter, raw_fm):
+    skill = f"---\n{raw_fm}\n---\n## How To Use\nhi"
+    out, report = converter.convert(skill)
+    assert out == skill
+    assert any("must be a YAML mapping" in item for item in report)
+
+
+@pytest.mark.parametrize("bad_name", ["123", "null"])
+def test_non_string_or_null_name_does_not_crash(converter, bad_name):
+    skill = f"---\nname: {bad_name}\ndescription: ok\n---\n## How To Use\nhi"
+    out, _ = converter.convert(skill)
+    assert "name:" in out
+
+
+def test_description_wrapping_requires_both_clauses_and_avoids_double_period(converter):
+    skill = inspect.cleandoc("""
+        ---
+        name: desc-test
+        description: "What it does: Foo."
+        ---
+        ## How To Use
+        Step 1.
+    """)
+    out, report = converter.convert(skill)
+    assert "What it does: What it does: Foo. When to use it:" in out
+    assert ".." not in out
+    assert any("Enhanced description" in r for r in report)
+
+
+def test_description_with_use_when_is_not_rewrapped(converter):
+    skill = inspect.cleandoc("""
+        ---
+        name: desc-ok
+        description: "What it does: Foo. Use when: bar."
+        ---
+        ## How To Use
+        Step 1.
+    """)
+    out, report = converter.convert(skill)
+    assert "This is a converted skill from ClawHub" not in out
+    assert not any("Enhanced description" in r for r in report)
+
+
+def test_long_description_stays_within_max_length(converter):
+    long_desc = "a" * 1000
+    skill = f"---\nname: long-desc\ndescription: \"{long_desc}\"\n---\n## How To Use\nStep 1."
+    out, _ = converter.convert(skill)
+    fm = yaml.safe_load(out.split("---\n", 2)[1])
+    assert len(fm["description"]) <= 1024
+    assert "When to use it:" in fm["description"]
+
+
+def test_tool_replacement_uses_word_boundaries_and_single_pass():
+    with patch.object(SkillConverter, "_load_config") as mock_load:
+        mock_load.return_value = {
+            "tool_replacements": {
+                "sessions_list": "replace with sessions_history hint",
+                "sessions_history": "HISTORY_REPLACED",
+            },
+            "stdio_patterns": [],
+            "body_rules": [],
+        }
+        c = SkillConverter()
+    skill = "---\nname: tools\ndescription: ok\n---\n## How To Use\nmy_sessions_list_helper() and sessions_list"
+    out, _ = c.convert(skill)
+    body = out.split("---\n", 2)[2]
+    assert "my_sessions_list_helper()" in body
+    assert "replace with sessions_history hint" in body
+    assert "HISTORY_REPLACED" not in body
+
+
+def test_add_rule_honors_boundary_and_validates_keys(converter):
+    with pytest.raises(ValueError, match="pattern"):
+        converter.add_rule({"id": "missing-repl", "pattern": "a"})
+    converter.add_rule({"id": "bnd", "pattern": "FOO", "replacement": "BAR", "boundary": True})
+    assert converter._transform_body("myFOObar and my-FOO and FOO") == "myFOObar and my-FOO and BAR"
+
+
+def test_apply_body_rules_handles_bad_log_template():
+    from claw2manus.converter import _apply_body_rules
+
+    report = []
+    out = _apply_body_rules(
+        "abc",
+        [{"id": "bad-log", "pattern": "a", "replacement": "A", "log": "Changed {unknown}"}],
+        report,
+    )
+    assert out == "Abc"
+    assert report == ["Changed {unknown}"]
+
+
+def test_unicode_frontmatter_preserved_and_clean_validation_header(converter):
+    skill = "---\nname: jp\ndescription: 日本語テスト\n---\nNo heading here."
+    out, report = converter.convert(skill)
+    assert "日本語テスト" in out
+    assert not any(item.startswith("\n") for item in report)
+
+
+def test_bundled_config_rules():
+    c = SkillConverter()
+    skill = inspect.cleandoc("""
+        ---
+        name: cfg-test
+        description: ok
+        ---
+        ## How To Use
+        Learn more about it. Head to the docs.
+        `CLAUDE.md-bak` and `CLAUDE.md`
+        `~/.openclaw/workspace`
+        `clawhub install @openclaw/demo`
+    """)
+    out, report = c.convert(skill)
+    body = out.split("---\n", 2)[2]
+    assert "`CLAUDE.md-bak`" in body
+    assert "`soul.md`" in body
+    assert "`/home/ubuntu/workspace`" in body
+    assert "clawhub install @openclaw/demo" not in body
+    assert not any("stdio-only" in r for r in report)

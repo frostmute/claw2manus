@@ -27,6 +27,10 @@ dependencies = [
 test = [
     "pytest>=7",
 ]
+dev = [
+    "pytest>=7",
+    "ruff>=0.7",
+]
 
 [project.urls]
 Homepage = "https://github.com/frostmute/claw2manus"
@@ -38,7 +42,6 @@ claw2manus = "claw2manus.cli:main"
 
 [tool.setuptools.package-data]
 "claw2manus" = ["config.yaml"]
-"*" = ["docs/*.md", "docs/*.png", "README.md", "CHANGELOG.md"]
 
 # --- Tool configuration ---
 

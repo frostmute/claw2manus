@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import urllib.parse
 from pathlib import PurePosixPath
 
@@ -42,7 +43,14 @@ class SkillFetcher:
     CLAW_HUB_RAW_GITHUB_URL = "https://raw.githubusercontent.com/openclaw/skills/main/skills/{author}/{name}/SKILL.md"
     CLAW_HUB_WEBSITE_URL = "https://clawhub.ai/skills/{name}"
     CLAW_HUB_FILE_API_URL = "https://clawhub.ai/api/v1/skills/{name}/file"
+    CLAW_HUB_API_URL = "https://clawhub.ai/api/v1/skills/{name}"
     GITHUB_SEARCH_API_URL = "https://api.github.com/search/code?q=repo:openclaw/skills+filename:SKILL.md+path:skills/*/{name}"
+    GITHUB_HOSTS = frozenset({
+        "github.com",
+        "www.github.com",
+        "api.github.com",
+        "raw.githubusercontent.com",
+    })
 
     def __init__(self):
         self._resource_source = None
@@ -148,13 +156,13 @@ class SkillFetcher:
                     raise ValueError(f"Unsupported GitHub entry type: {entry['type']}")
         return result
 
-    def _skill_name_from_path(self, path: str) -> str | None:
+    def _skill_name_from_path(self, path: str, fallback: str | None = None) -> str | None:
         parts = [part for part in path.split("/") if part]
         if not parts or parts[-1].lower() != "skill.md":
             return None
         if len(parts) >= 2:
             return parts[-2]
-        return None
+        return fallback
 
     def _raw_github_url_from_identifier(
         self, skill_identifier: str
@@ -165,8 +173,9 @@ class SkillFetcher:
         netloc = parsed.netloc.lower()
         path_parts = [part for part in parsed.path.split("/") if part]
 
-        if netloc == "raw.githubusercontent.com" and len(path_parts) >= 5:
-            skill_name = self._skill_name_from_path("/".join(path_parts[3:]))
+        if netloc == "raw.githubusercontent.com" and len(path_parts) >= 4:
+            repo = path_parts[1]
+            skill_name = self._skill_name_from_path("/".join(path_parts[3:]), fallback=repo)
             if skill_name:
                 return skill_identifier, skill_name
 
@@ -174,27 +183,25 @@ class SkillFetcher:
             owner, repo, marker, ref, *skill_path = path_parts
             if marker != "blob":
                 return None
-            skill_name = self._skill_name_from_path("/".join(skill_path))
+            skill_name = self._skill_name_from_path("/".join(skill_path), fallback=repo)
             if not skill_name:
                 return None
             raw_path = "/".join(
-                urllib.parse.quote(part, safe="")
+                urllib.parse.quote(urllib.parse.unquote(part), safe="")
                 for part in [owner, repo, ref, *skill_path]
             )
             return f"https://raw.githubusercontent.com/{raw_path}", skill_name
 
         return None
 
-    def fetch_skill_from_raw_github_url(self, url: str) -> str | None:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme.lower() != "https" or parsed.netloc.lower() != "raw.githubusercontent.com":
-            logger.error("Refusing non-HTTPS or non-GitHub raw URL")
-            return None
+    def _http_get_text(self, url: str, error_message: str) -> str | None:
         try:
-            kwargs = {"timeout": (3.05, 10)}
-            auth = _github_auth_headers()
-            if auth:
-                kwargs["headers"] = auth
+            kwargs: dict = {"timeout": (3.05, 10)}
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme == "https" and parsed.netloc.lower() in self.GITHUB_HOSTS:
+                auth = _github_auth_headers()
+                if auth:
+                    kwargs["headers"] = auth
             response = requests.get(url, **kwargs)
             response.raise_for_status()
             self._resource_source = ("github", url)
@@ -202,8 +209,15 @@ class SkillFetcher:
             response.encoding = "utf-8"
             return response.text
         except RequestException:
-            logger.exception("Error fetching raw GitHub skill")
+            logger.exception(error_message)
             return None
+
+    def fetch_skill_from_raw_github_url(self, url: str) -> str | None:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() != "https" or parsed.netloc.lower() != "raw.githubusercontent.com":
+            logger.error("Refusing non-HTTPS or non-GitHub raw URL")
+            return None
+        return self._http_get_text(url, "Error fetching raw GitHub skill")
 
     def fetch_skill_from_github(self, author: str, name: str) -> str | None:
         quoted_author = _quote_path_segment(author)
@@ -211,19 +225,23 @@ class SkillFetcher:
         url = self.CLAW_HUB_RAW_GITHUB_URL.format(
             author=quoted_author, name=quoted_name
         )
+        return self._http_get_text(url, "Error fetching from GitHub")
+
+    def fetch_skill_from_clawhub_api(self, name: str) -> str | None:
+        """Fetches raw SKILL.md content from the ClawHub v1 JSON API."""
+        quoted_name = _quote_path_segment(name)
+        url = self.CLAW_HUB_API_URL.format(name=quoted_name)
         try:
-            kwargs = {"timeout": (3.05, 10)}
-            auth = _github_auth_headers()
-            if auth:
-                kwargs["headers"] = auth
-            response = requests.get(url, **kwargs)
+            response = requests.get(url, timeout=(3.05, 10))
             response.raise_for_status()
-            self._resource_source = ("github", url)
-            self._source_skill_digest = hashlib.sha256(response.content).hexdigest() if isinstance(response.content, bytes) else None
-            response.encoding = "utf-8"
-            return response.text
-        except RequestException:
-            logger.exception("Error fetching from GitHub")
+            data = response.json()
+            skill = data.get("skill") if isinstance(data, dict) else None
+            content = skill.get("description") if isinstance(skill, dict) else None
+            if isinstance(content, str) and content.strip():
+                return content
+            return None
+        except (RequestException, ValueError):
+            logger.exception("Error fetching from ClawHub API")
             return None
 
     def fetch_skill_from_clawhub_website(self, name: str, owner: str | None = None) -> str | None:
@@ -257,6 +275,7 @@ class SkillFetcher:
             "User-Agent": "claw2manus",
             **_github_auth_headers(),
         }
+        exact_path_re = re.compile(rf"^skills/(?P<author>[^/]+)/{re.escape(name)}/SKILL\.md$")
         try:
             response = requests.get(
                 url,
@@ -267,9 +286,10 @@ class SkillFetcher:
             data = response.json()
             authors = set()
             for item in data.get("items", []):
-                parts = item["path"].split("/")
-                if len(parts) == 4 and parts[0] == "skills" and parts[2] == name and parts[3] == "SKILL.md":
-                    authors.add(parts[1])
+                path = item.get("path", "") if isinstance(item, dict) else ""
+                match = exact_path_re.match(path)
+                if match:
+                    authors.add(match.group("author"))
             if len(authors) == 1:
                 return authors.pop()
             if len(authors) > 1:
@@ -341,15 +361,21 @@ class SkillFetcher:
         self._resource_source = None
         self._source_skill_digest = None
         self._clawhub_ambiguous = False
-        is_github_skill_url = (
-            "github.com" in skill_identifier
-            or "githubusercontent.com" in skill_identifier
-        ) and "skill.md" in skill_identifier.lower()
+        parsed = urllib.parse.urlparse(skill_identifier)
+        netloc = parsed.netloc.lower()
+        is_url = bool(parsed.scheme or "://" in skill_identifier)
 
-        if is_github_skill_url:
-            return self._fetch_by_github_url(skill_identifier)
+        if is_url:
+            if parsed.scheme == "https" and netloc in {"github.com", "www.github.com", "raw.githubusercontent.com"}:
+                return self._fetch_by_github_url(skill_identifier)
+            logger.warning("Unsupported URL host for skill fetch: %s", skill_identifier)
+            return None, None
 
         if "/" in skill_identifier:
-            return self._fetch_by_author_and_name(skill_identifier)
+            parts = skill_identifier.split("/")
+            if len(parts) == 2 and all(parts):
+                return self._fetch_by_author_and_name(skill_identifier)
+            logger.warning("Invalid author/name identifier: %s", skill_identifier)
+            return None, None
 
         return self._fetch_by_name_with_fallback(skill_identifier)

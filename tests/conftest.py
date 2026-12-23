@@ -1,6 +1,7 @@
 import sys
 from unittest.mock import MagicMock
 
+
 # Mock modules that are not available in the environment to allow tests to run.
 # When a real implementation is importable (e.g. in CI or a developer machine
 # with the test extra installed), we leave it alone — the mock is only a

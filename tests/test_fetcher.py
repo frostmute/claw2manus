@@ -5,7 +5,6 @@ import pytest
 
 from claw2manus.fetcher import RequestException, SkillFetcher, _quote_path_segment
 
-
 # --- Escaping / injection tests (from original PR) ---
 
 
@@ -94,6 +93,11 @@ def test_raw_github_url_from_blob_path_quotes_segments():
         f"{urllib.parse.quote('org name', safe='')}/repo/main/skills/"
         f"{urllib.parse.quote('tweet claw', safe='')}/SKILL.md",
         "tweet claw",
+    )
+    assert fetcher._raw_github_url_from_identifier(
+        "https://github.com/org%20name/repo/blob/main/skills/tweet%20claw/SKILL.md"
+    )[0] == (
+        "https://raw.githubusercontent.com/org%20name/repo/main/skills/tweet%20claw/SKILL.md"
     )
 
 
@@ -349,6 +353,7 @@ def test_fetch_skill_from_clawhub_api():
     with (
         patch.object(fetcher, "fetch_skill_from_github", return_value=None),
         patch.object(fetcher, "discover_author_via_github", return_value=None),
+        patch.object(fetcher, "fetch_skill_from_clawhub_api", return_value=None),
         patch.object(
             fetcher,
             "fetch_skill_from_clawhub_website",
@@ -367,6 +372,7 @@ def test_fetch_skill_not_found():
     with (
         patch.object(fetcher, "fetch_skill_from_github", return_value=None),
         patch.object(fetcher, "discover_author_via_github", return_value=None),
+        patch.object(fetcher, "fetch_skill_from_clawhub_api", return_value=None),
         patch.object(fetcher, "fetch_skill_from_clawhub_website", return_value=None),
     ):
         content, name = fetcher.fetch_skill("skill7")
@@ -459,3 +465,69 @@ def test_github_token_used_for_raw_github_url(monkeypatch):
 
         args, kwargs = mock_get.call_args
         assert kwargs.get("headers", {}).get("Authorization") == "Bearer ghp_rawtest"
+
+
+# --- Regression tests for audit findings ---
+
+
+def test_fetch_skill_rejects_arbitrary_non_github_urls():
+    fetcher = SkillFetcher()
+    with patch("claw2manus.fetcher.requests.get") as mock_get:
+        assert fetcher.fetch_skill("https://evil.com/foo/bar.md") == (None, None)
+        assert fetcher.fetch_skill("https://evil.com/?github.com/x/SKILL.md") == (None, None)
+        assert fetcher.fetch_skill("a/b/c") == (None, None)
+        mock_get.assert_not_called()
+
+
+def test_discover_author_requires_exact_skill_dir_match():
+    fetcher = SkillFetcher()
+    with patch("claw2manus.fetcher.requests.get") as mock_get:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "total_count": 2,
+            "items": [
+                {"path": "skills/bob/super-agent/SKILL.md"},
+                {"path": "skills/alice/agent/SKILL.md"},
+            ],
+        }
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+        assert fetcher.discover_author_via_github("agent") == "alice"
+
+
+def test_raw_github_url_supports_root_skill_md():
+    fetcher = SkillFetcher()
+    raw = "https://raw.githubusercontent.com/org/demo-repo/main/SKILL.md"
+    assert fetcher._raw_github_url_from_identifier(raw) == (raw, "demo-repo")
+    blob = "https://github.com/org/demo-repo/blob/main/SKILL.md"
+    assert fetcher._raw_github_url_from_identifier(blob) == (raw, "demo-repo")
+
+
+def test_fetch_skill_from_clawhub_api_success():
+    fetcher = SkillFetcher()
+    raw_md = "---\nname: demo\ndescription: ok\n---\n## How To Use\nhi"
+    with patch("claw2manus.fetcher.requests.get") as mock_get:
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"skill": {"description": raw_md}}
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+        assert fetcher.fetch_skill_from_clawhub_api("demo") == raw_md
+
+
+def test_github_token_not_sent_to_non_github_host(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secret")
+    fetcher = SkillFetcher()
+    with patch("claw2manus.fetcher.requests.get") as mock_get:
+        mock_response = MagicMock(text="ok")
+        mock_response.raise_for_status.return_value = None
+        mock_get.return_value = mock_response
+        assert fetcher.fetch_skill_from_raw_github_url("https://example.com/SKILL.md") is None
+        assert fetcher.fetch_skill_from_raw_github_url("http://raw.githubusercontent.com/org/repo/main/SKILL.md") is None
+        mock_get.assert_not_called()
+        fetcher._http_get_text("https://example.com/SKILL.md", "err")
+        _, kwargs = mock_get.call_args
+        assert "headers" not in kwargs
+        fetcher._http_get_text("http://raw.githubusercontent.com/org/repo/main/SKILL.md", "err")
+        _, kwargs = mock_get.call_args
+        assert "headers" not in kwargs
+        assert fetcher.fetch_skill("http://github.com/org/repo/blob/main/SKILL.md") == (None, None)

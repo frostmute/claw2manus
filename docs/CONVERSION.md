@@ -66,8 +66,8 @@ The YAML frontmatter is rewritten field by field:
     bugs in upstream skills.
   - Truncated to 1024 chars if over the limit, with `...` appended.
 - **Allowed fields only** — `name`, `description`, `license`,
-  `allowed-tools`, and `metadata` pass through. Everything else is
-  dropped and logged.
+  `compatibility`, `allowed-tools`, and `metadata` pass through.
+  Everything else is dropped and logged.
 - **Empty values dropped** — `null`, `""`, `[]`, and `{}` are removed
   before `yaml.dump` so the output never contains `metadata: null` or
   `metadata: ''` noise.
